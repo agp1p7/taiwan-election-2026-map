@@ -99,106 +99,101 @@ export default function App() {
     });
   }, []);
 
-  // Load national data whenever viewKey changes
+  // Reload current county/town data only when user switches election tab (viewKey)
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
     setActiveDistrict(null);
     setHoveredDistrictMembers([]);
-    loadNational(viewKey).then((data) => {
-      if (!cancelled) {
-        setNationalData(data);
-        if (level === 'national') setLoading(false);
-      }
+
+    const tasks: Promise<void>[] = [
+      loadNational(viewKey).then((data) => {
+        if (!cancelled) setNationalData(data);
+      }),
+    ];
+    if (selectedCounty) {
+      tasks.push(
+        loadCounty(viewKey, selectedCounty.id).then((cData) => {
+          if (!cancelled) setCountyData(cData);
+        })
+      );
+    }
+    if (selectedTown) {
+      tasks.push(
+        loadTown(viewKey, selectedTown.id).then((tData) => {
+          if (!cancelled) setTownData(tData);
+        })
+      );
+    }
+    Promise.all(tasks).finally(() => {
+      if (!cancelled) setLoading(false);
     });
+
     return () => {
       cancelled = true;
     };
   }, [viewKey]);
 
-  // Load county data whenever county or viewKey changes (NOT when selecting a village)
-  useEffect(() => {
-    if (!selectedCounty) {
-      setCountyData(null);
-      return;
-    }
-    let cancelled = false;
-    const isCountyView = !selectedTown;
-    if (isCountyView) setLoading(true);
-    Promise.all([
-      loadCounty(viewKey, selectedCounty.id),
-      isCountyView ? loadTownsGeo(selectedCounty.id) : Promise.resolve(null),
-    ]).then(([cData, tGeo]) => {
-      if (cancelled) return;
-      setCountyData(cData);
-      if (tGeo && isCountyView) {
-        setActiveGeo(tGeo);
-      }
-      if (isCountyView) setLoading(false);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [viewKey, selectedCounty, selectedTown]);
-
-  // Load town data + villages geo whenever town or viewKey changes
-  useEffect(() => {
-    if (!selectedTown) {
-      setTownData(null);
-      return;
-    }
-    let cancelled = false;
-    setLoading(true);
-    Promise.all([
-      loadTown(viewKey, selectedTown.id),
-      loadVillagesGeo(selectedTown.id),
-    ]).then(([tData, vGeo]) => {
-      if (cancelled) return;
-      setTownData(tData);
-      setActiveGeo(vGeo);
-      setLoading(false);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [viewKey, selectedTown]);
-
-  // Drill-down handlers
+  // Atomic drill-down handlers: fetch (instant when hover-prefetched) THEN commit level+geo+data in 1 single React batch!
   const handleResetToNational = useCallback(() => {
     setLevel('national');
     setSelectedCounty(null);
     setSelectedTown(null);
     setSelectedVillage(null);
+    setCountyData(null);
+    setTownData(null);
     setActiveDistrict(null);
     setHoveredDistrictMembers([]);
     if (countiesGeo) setActiveGeo(countiesGeo);
   }, [countiesGeo]);
 
-  const handleSelectCounty = useCallback((id: string, name: string) => {
-    setSelectedCounty({ id, name });
-    setSelectedTown(null);
-    setSelectedVillage(null);
-    setActiveDistrict(null);
-    setHoveredDistrictMembers([]);
-    setLevel('county');
-  }, []);
+  const handleSelectCounty = useCallback(
+    async (id: string, name: string) => {
+      const [cData, tGeo] = await Promise.all([loadCounty(viewKey, id), loadTownsGeo(id)]);
+      setCountyData(cData);
+      setTownData(null);
+      setActiveGeo(tGeo);
+      setSelectedCounty({ id, name });
+      setSelectedTown(null);
+      setSelectedVillage(null);
+      setActiveDistrict(null);
+      setHoveredDistrictMembers([]);
+      setLevel('county');
+    },
+    [viewKey]
+  );
 
-  const handleBackToCounty = useCallback(() => {
+  const handleBackToCounty = useCallback(async () => {
     if (!selectedCounty) return;
+    const [cData, tGeo] = await Promise.all([
+      countyData?.county?.id === selectedCounty.id
+        ? Promise.resolve(countyData)
+        : loadCounty(viewKey, selectedCounty.id),
+      loadTownsGeo(selectedCounty.id),
+    ]);
+    setCountyData(cData);
+    setTownData(null);
+    setActiveGeo(tGeo);
     setSelectedTown(null);
     setSelectedVillage(null);
     setActiveDistrict(null);
     setHoveredDistrictMembers([]);
     setLevel('county');
-  }, [selectedCounty]);
+  }, [selectedCounty, countyData, viewKey]);
 
-  const handleSelectTown = useCallback((id: string, name: string) => {
-    setSelectedTown({ id, name });
-    setSelectedVillage(null);
-    setActiveDistrict(null);
-    setHoveredDistrictMembers([]);
-    setLevel('town');
-  }, []);
+  const handleSelectTown = useCallback(
+    async (id: string, name: string) => {
+      const [tData, vGeo] = await Promise.all([loadTown(viewKey, id), loadVillagesGeo(id)]);
+      setTownData(tData);
+      setActiveGeo(vGeo);
+      setSelectedTown({ id, name });
+      setSelectedVillage(null);
+      setActiveDistrict(null);
+      setHoveredDistrictMembers([]);
+      setLevel('town');
+    },
+    [viewKey]
+  );
 
   const handleBackToTown = useCallback(() => {
     if (!selectedTown) return;
@@ -216,7 +211,7 @@ export default function App() {
     if (level === 'village') {
       handleBackToTown();
     } else if (level === 'town') {
-      handleBackToCounty();
+      void handleBackToCounty();
     } else if (level === 'county') {
       handleResetToNational();
     }
@@ -277,12 +272,20 @@ export default function App() {
     return results.slice(0, 10);
   }, [searchQuery, meta]);
 
-  const handleSearchSelect = (item: (typeof searchResults)[number]) => {
+  const handleSearchSelect = async (item: (typeof searchResults)[number]) => {
     setSearchQuery('');
     setSearchOpen(false);
     if (item.type === 'county') {
-      handleSelectCounty(item.id, item.name);
+      void handleSelectCounty(item.id, item.name);
     } else {
+      const [cData, tData, vGeo] = await Promise.all([
+        loadCounty(viewKey, item.countyId),
+        loadTown(viewKey, item.id),
+        loadVillagesGeo(item.id),
+      ]);
+      setCountyData(cData);
+      setTownData(tData);
+      setActiveGeo(vGeo);
       setSelectedCounty({ id: item.countyId, name: item.countyName });
       setSelectedTown({ id: item.id, name: item.name });
       setSelectedVillage(null);

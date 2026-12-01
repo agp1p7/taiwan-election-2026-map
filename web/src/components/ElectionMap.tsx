@@ -97,6 +97,7 @@ export function ElectionMap({
   const baseZoomRef = useRef<number>(TAIWAN_ZOOM);
   const animatingUntilRef = useRef<number>(0);
   const lastMousePointRef = useRef<maplibregl.Point | null>(null);
+  const lastTransitionByWheelRef = useRef<boolean>(false);
   const [tooltipData, setTooltipData] = useState<TooltipData | null>(null);
   const [mapReady, setMapReady] = useState(false);
 
@@ -526,14 +527,15 @@ export function ElectionMap({
           return atCenter.length > 0 ? atCenter[0] : null;
         };
 
-        // 1. Zoom IN -> drill down
+        // 1. Zoom IN -> drill down (in-place, no camera snap!)
         if (curLevel === 'national' && z >= Math.max(8.2, baseZoomRef.current + 1.2)) {
           const target = pickTargetFeature();
           if (target) {
             const fid = String(target.properties?.id ?? '');
             const fname = String(target.properties?.name ?? '');
             if (fid) {
-              animatingUntilRef.current = Date.now() + 900;
+              lastTransitionByWheelRef.current = true;
+              animatingUntilRef.current = Date.now() + 450;
               selC(fid, fname);
               return;
             }
@@ -548,22 +550,25 @@ export function ElectionMap({
             const fid = String(target.properties?.id ?? '');
             const fname = String(target.properties?.name ?? '');
             if (fid) {
-              animatingUntilRef.current = Date.now() + 900;
+              lastTransitionByWheelRef.current = true;
+              animatingUntilRef.current = Date.now() + 450;
               selT(fid, fname);
               return;
             }
           }
         }
 
-        // 2. Zoom OUT -> step back
+        // 2. Zoom OUT -> step back (in-place, no camera snap!)
         if (
           (curLevel === 'town' || curLevel === 'village') &&
           z < Math.max(8.8, baseZoomRef.current - 1.35)
         ) {
-          animatingUntilRef.current = Date.now() + 900;
+          lastTransitionByWheelRef.current = true;
+          animatingUntilRef.current = Date.now() + 450;
           stepBack();
         } else if (curLevel === 'county' && z < Math.min(7.4, baseZoomRef.current - 1.15)) {
-          animatingUntilRef.current = Date.now() + 900;
+          lastTransitionByWheelRef.current = true;
+          animatingUntilRef.current = Date.now() + 450;
           stepBack();
         }
       });
@@ -667,15 +672,15 @@ export function ElectionMap({
     if (is3D) {
       map.setLayoutProperty('active-extrusion', 'visibility', 'visible');
       map.setLayoutProperty('active-fill', 'visibility', 'none');
-      map.easeTo({ pitch: 46, bearing: -14, duration: 520 });
+      map.easeTo({ pitch: 46, bearing: -14, duration: 480 });
     } else {
       map.setLayoutProperty('active-fill', 'visibility', 'visible');
       map.setLayoutProperty('active-extrusion', 'visibility', 'none');
-      map.easeTo({ pitch: 0, bearing: 0, duration: 420 });
+      map.easeTo({ pitch: 0, bearing: 0, duration: 400 });
     }
   }, [is3D, mapReady]);
 
-  // Smooth flyTo / fitBounds ONLY when activeGeo geometry changes
+  // Smooth linear camera glide on click transitions; stay seamlessly in-place on wheel semantic zoom!
   const prevGeoRef = useRef<FeatureCollection | null>(null);
   useEffect(() => {
     const map = mapRef.current;
@@ -683,17 +688,25 @@ export function ElectionMap({
     if (prevGeoRef.current === activeGeo) return;
     prevGeoRef.current = activeGeo;
 
-    animatingUntilRef.current = Date.now() + 850;
+    // If triggered by mouse wheel semantic zoom, keep camera exactly where user scrolled (zero snap/jitter!)
+    if (lastTransitionByWheelRef.current) {
+      lastTransitionByWheelRef.current = false;
+      baseZoomRef.current = map.getZoom();
+      return;
+    }
+
+    animatingUntilRef.current = Date.now() + 680;
+    const easeOutCubic = (t: number) => 1 - Math.pow(1 - t, 3);
 
     if (level === 'national') {
       baseZoomRef.current = TAIWAN_ZOOM;
-      map.flyTo({
+      map.easeTo({
         center: TAIWAN_CENTER,
         zoom: TAIWAN_ZOOM,
         pitch: is3D ? 46 : 0,
         bearing: is3D ? -14 : 0,
-        duration: 620,
-        essential: true,
+        duration: 480,
+        easing: easeOutCubic,
       });
       return;
     }
@@ -702,7 +715,9 @@ export function ElectionMap({
     if (bbox) {
       map.fitBounds(bbox, {
         padding: { top: 68, bottom: 72, left: 48, right: 48 },
-        duration: 620,
+        linear: true,
+        duration: 480,
+        easing: easeOutCubic,
         maxZoom: level === 'county' ? 11.2 : 13.8,
         pitch: is3D ? 46 : 0,
         bearing: is3D ? -14 : 0,
