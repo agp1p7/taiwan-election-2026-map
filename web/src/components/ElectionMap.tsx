@@ -96,6 +96,7 @@ export function ElectionMap({
   const prefetchTimerRef = useRef<number | null>(null);
   const baseZoomRef = useRef<number>(TAIWAN_ZOOM);
   const animatingUntilRef = useRef<number>(0);
+  const lastMousePointRef = useRef<maplibregl.Point | null>(null);
   const [tooltipData, setTooltipData] = useState<TooltipData | null>(null);
   const [mapReady, setMapReady] = useState(false);
 
@@ -489,17 +490,80 @@ export function ElectionMap({
         }
       });
 
-      // Zoom-out auto-return: smoothly step back when user zooms out past threshold
+      // Track cursor position for accurate zoom-in target detection
+      map.on('mousemove', (e) => {
+        lastMousePointRef.current = e.point;
+      });
+
+      // Bidirectional Semantic Zoom:
+      // - Zoom IN past threshold -> automatically drill into the county/town under cursor (or center)
+      // - Zoom OUT past threshold -> automatically step back up one level
       map.on('zoomend', (e) => {
         if (!e.originalEvent) return; // Ignore programmatic flyTo/fitBounds!
         if (Date.now() < animatingUntilRef.current) return;
-        const { level: curLevel, onStepBack: stepBack } = propsRef.current;
+
+        const {
+          level: curLevel,
+          onSelectCounty: selC,
+          onSelectTown: selT,
+          onStepBack: stepBack,
+        } = propsRef.current;
         const z = map.getZoom();
-        if ((curLevel === 'town' || curLevel === 'village') && z < Math.max(8.8, baseZoomRef.current - 1.35)) {
-          animatingUntilRef.current = Date.now() + 750;
+
+        const pickTargetFeature = () => {
+          const visibleActive = interactiveLayers.filter(
+            (id) => map.getLayoutProperty(id, 'visibility') !== 'none'
+          );
+          if (lastMousePointRef.current) {
+            const atCursor = map.queryRenderedFeatures(lastMousePointRef.current, {
+              layers: visibleActive,
+            });
+            if (atCursor.length > 0) return atCursor[0];
+          }
+          const canvas = map.getCanvas();
+          const centerPt = new maplibregl.Point(canvas.clientWidth / 2, canvas.clientHeight / 2);
+          const atCenter = map.queryRenderedFeatures(centerPt, { layers: visibleActive });
+          return atCenter.length > 0 ? atCenter[0] : null;
+        };
+
+        // 1. Zoom IN -> drill down
+        if (curLevel === 'national' && z >= Math.max(8.2, baseZoomRef.current + 1.2)) {
+          const target = pickTargetFeature();
+          if (target) {
+            const fid = String(target.properties?.id ?? '');
+            const fname = String(target.properties?.name ?? '');
+            if (fid) {
+              animatingUntilRef.current = Date.now() + 900;
+              selC(fid, fname);
+              return;
+            }
+          }
+        } else if (
+          curLevel === 'county' &&
+          z >= Math.min(11.8, baseZoomRef.current + 1.35) &&
+          z > baseZoomRef.current + 0.8
+        ) {
+          const target = pickTargetFeature();
+          if (target) {
+            const fid = String(target.properties?.id ?? '');
+            const fname = String(target.properties?.name ?? '');
+            if (fid) {
+              animatingUntilRef.current = Date.now() + 900;
+              selT(fid, fname);
+              return;
+            }
+          }
+        }
+
+        // 2. Zoom OUT -> step back
+        if (
+          (curLevel === 'town' || curLevel === 'village') &&
+          z < Math.max(8.8, baseZoomRef.current - 1.35)
+        ) {
+          animatingUntilRef.current = Date.now() + 900;
           stepBack();
         } else if (curLevel === 'county' && z < Math.min(7.4, baseZoomRef.current - 1.15)) {
-          animatingUntilRef.current = Date.now() + 750;
+          animatingUntilRef.current = Date.now() + 900;
           stepBack();
         }
       });
@@ -665,7 +729,8 @@ export function ElectionMap({
   const handleQuickJump = (center: [number, number], zoom: number) => {
     const map = mapRef.current;
     if (!map) return;
-    animatingUntilRef.current = Date.now() + 800;
+    baseZoomRef.current = zoom;
+    animatingUntilRef.current = Date.now() + 850;
     map.flyTo({ center, zoom, duration: 620, essential: true });
   };
 
