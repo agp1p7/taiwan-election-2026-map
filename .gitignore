@@ -1,0 +1,18 @@
+# Dependencies & build output
+web/node_modules/
+web/dist/
+*.log
+
+# Large raw source files (not tracked in git; regenerate via scripts/build_data.py)
+data/source/election-2026-unofficial.db
+data/source/election-2026-unofficial.db.xz
+data/source/geo/taiwan-topojson/
+data/source/geo/*.zip
+data/source/geo/county/
+data/source/geo/town/
+data/source/geo/village/
+
+# OS / Editor
+.DS_Store
+__pycache__/
+*.pyc
