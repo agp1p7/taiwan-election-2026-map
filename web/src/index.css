@@ -385,11 +385,42 @@ body,
   height: 100%;
 }
 
-/* Floating Breadcrumb */
-.map-breadcrumb {
+/* Floating Top-Left Back Button + Breadcrumb */
+.map-top-left-bar {
   position: absolute;
   top: 14px;
   left: 14px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  z-index: 10;
+  max-width: calc(100% - 70px);
+  flex-wrap: wrap;
+}
+
+.map-back-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 12px;
+  font-size: 0.82rem;
+  font-weight: 600;
+  font-family: inherit;
+  color: var(--accent-fg);
+  background: var(--accent);
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-sm);
+  cursor: pointer;
+  transition: transform 140ms ease, opacity 140ms ease;
+}
+
+.map-back-btn:hover {
+  opacity: 0.9;
+  transform: translateX(-1px);
+}
+
+.map-breadcrumb {
   display: inline-flex;
   align-items: center;
   gap: 2px;
@@ -399,7 +430,6 @@ body,
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   box-shadow: var(--shadow-sm);
-  z-index: 10;
 }
 
 .crumb-btn {
@@ -586,6 +616,9 @@ body,
 /* Floating Cursor Tooltip */
 .map-tooltip {
   position: absolute;
+  top: 0;
+  left: 0;
+  will-change: transform;
   pointer-events: none;
   width: 224px;
   padding: 10px 12px;

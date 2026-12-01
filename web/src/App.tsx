@@ -116,29 +116,30 @@ export default function App() {
     };
   }, [viewKey]);
 
-  // Load county data + towns geo whenever county or viewKey changes
+  // Load county data whenever county or viewKey changes (NOT when selecting a village)
   useEffect(() => {
     if (!selectedCounty) {
       setCountyData(null);
       return;
     }
     let cancelled = false;
-    setLoading(true);
+    const isCountyView = !selectedTown;
+    if (isCountyView) setLoading(true);
     Promise.all([
       loadCounty(viewKey, selectedCounty.id),
-      level === 'county' ? loadTownsGeo(selectedCounty.id) : Promise.resolve(null),
+      isCountyView ? loadTownsGeo(selectedCounty.id) : Promise.resolve(null),
     ]).then(([cData, tGeo]) => {
       if (cancelled) return;
       setCountyData(cData);
-      if (tGeo && level === 'county') {
+      if (tGeo && isCountyView) {
         setActiveGeo(tGeo);
       }
-      if (level === 'county') setLoading(false);
+      if (isCountyView) setLoading(false);
     });
     return () => {
       cancelled = true;
     };
-  }, [viewKey, selectedCounty, level]);
+  }, [viewKey, selectedCounty, selectedTown]);
 
   // Load town data + villages geo whenever town or viewKey changes
   useEffect(() => {
@@ -210,6 +211,16 @@ export default function App() {
     setSelectedVillage({ id, name });
     setLevel('village');
   }, []);
+
+  const handleStepBack = useCallback(() => {
+    if (level === 'village') {
+      handleBackToTown();
+    } else if (level === 'town') {
+      handleBackToCounty();
+    } else if (level === 'county') {
+      handleResetToNational();
+    }
+  }, [level, handleBackToTown, handleBackToCounty, handleResetToNational]);
 
   // Current map feature -> unit summary dictionary
   const activeUnitMap = useMemo<Record<string, ElectionUnitSummary>>(() => {
@@ -430,6 +441,7 @@ export default function App() {
           onResetToNational={handleResetToNational}
           onBackToCounty={handleBackToCounty}
           onBackToTown={handleBackToTown}
+          onStepBack={handleStepBack}
         />
 
         <DetailPanel
