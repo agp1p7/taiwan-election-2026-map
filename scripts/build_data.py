@@ -439,6 +439,17 @@ def build_all() -> None:
                 district_info_by_uid[dist_uid]["memberIds"].append(topo_vid)
 
             sts = stations_by_parent_uid.get(vu["id"], [])
+            v_electors = vu["electors"]
+            v_ballots = vu["ballots"]
+            v_invalid = vu["invalid"]
+            if sts:
+                if v_electors is None and all(s["electors"] is not None for s in sts):
+                    v_electors = sum(s["electors"] for s in sts)
+                if v_ballots is None and all(s["ballots"] is not None for s in sts):
+                    v_ballots = sum(s["ballots"] for s in sts)
+                if v_invalid is None and all(s["invalid"] is not None for s in sts):
+                    v_invalid = sum(s["invalid"] for s in sts)
+
             v_obj = {
                 "id": topo_vid or db_vid,
                 "dbId": db_vid,
@@ -447,11 +458,11 @@ def build_all() -> None:
                 "countyId": cid,
                 "districtId": dist_uid,
                 "districtName": district_info_by_uid[dist_uid]["name"] if dist_uid else None,
-                "electors": vu["electors"],
-                "ballots": vu["ballots"],
+                "electors": v_electors,
+                "ballots": v_ballots,
                 "valid": valid,
-                "invalid": vu["invalid"],
-                "turnout": round((vu["ballots"] / vu["electors"]) * 100, 2) if (vu["ballots"] and vu["electors"]) else None,
+                "invalid": v_invalid,
+                "turnout": round((v_ballots / v_electors) * 100, 2) if (v_ballots and v_electors) else None,
                 "provenance": vu["provenance"],
                 "sharedStation": db_vid in shared_villages,
                 "candidates": cands,
@@ -738,10 +749,18 @@ def build_all() -> None:
         else:
             v_short = vu["name"]
             topo_vid = db_vid if db_vid in topo_village_ids else ""
+        sts = ref_stations_by_parent.get(vu["id"], [])
+        if sts:
+            if vu["electors"] is None and all(s["electors"] is not None for s in sts):
+                vu["electors"] = sum(s["electors"] for s in sts)
+            if vu["ballots"] is None and all(s["ballots"] is not None for s in sts):
+                vu["ballots"] = sum(s["ballots"] for s in sts)
+            if vu["invalid"] is None and all(s["invalid"] is not None for s in sts):
+                vu["invalid"] = sum(s["invalid"] for s in sts)
         obj = fmt_ref(vu, v_short, topo_vid or db_vid)
         obj["dbId"] = db_vid
         obj["sharedStation"] = db_vid in shared_villages
-        obj["stations"] = ref_stations_by_parent.get(vu["id"], [])
+        obj["stations"] = sts
         if topo_vid and topo_vid not in ref_villages_by_town[tid]:
             ref_villages_by_town[tid][topo_vid] = obj
         else:
