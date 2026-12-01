@@ -1,6 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import * as maplibregl from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
+
+const WORKER_URL =
+  typeof window !== 'undefined'
+    ? new URL('maplibre-gl-worker.mjs', window.location.href).href
+    : './maplibre-gl-worker.mjs';
+maplibregl.setWorkerUrl(WORKER_URL);
 import type { FeatureCollection } from 'geojson';
 import { ChevronRight, Compass, Layers, RotateCcw } from 'lucide-react';
 import type {
