@@ -64,10 +64,11 @@ def load_topo_index() -> tuple[dict[str, str], dict[str, str], dict[str, dict[st
         vmap: dict[str, str] = {}
         for g in vd["objects"]["map"]["geometries"]:
             vid = g["properties"]["id"]
-            vname = g["properties"]["name"]
+            vname = (g["properties"].get("name") or "").strip()
             village_ids.add(vid)
-            vmap[vname] = vid
-            vmap[vname.replace("臺", "台")] = vid
+            if vname:
+                vmap[vname] = vid
+                vmap[vname.replace("臺", "台")] = vid
         village_by_town_name[tid] = vmap
 
     return county_names, town_names, village_by_town_name, village_ids
@@ -458,7 +459,7 @@ def build_all() -> None:
                 **summ,
             }
 
-            if topo_vid:
+            if topo_vid and topo_vid not in villages_by_town[tid]:
                 villages_by_town[tid][topo_vid] = v_obj
             else:
                 unmatched_villages_by_town[tid].append(v_obj)
@@ -741,7 +742,7 @@ def build_all() -> None:
         obj["dbId"] = db_vid
         obj["sharedStation"] = db_vid in shared_villages
         obj["stations"] = ref_stations_by_parent.get(vu["id"], [])
-        if topo_vid:
+        if topo_vid and topo_vid not in ref_villages_by_town[tid]:
             ref_villages_by_town[tid][topo_vid] = obj
         else:
             ref_unmatched_by_town[tid].append(obj)
