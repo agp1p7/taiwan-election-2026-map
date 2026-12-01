@@ -18,7 +18,14 @@ import {
   PARTY_COLORS,
   QUICK_JUMPS,
 } from '../utils/colors';
-import { computeSmartBbox } from '../utils/dataLoader';
+import {
+  buildLabelPoints,
+  computeSmartBbox,
+  loadCounty,
+  loadTown,
+  loadTownsGeo,
+  loadVillagesGeo,
+} from '../utils/dataLoader';
 
 const WORKER_URL =
   typeof window !== 'undefined'
@@ -53,6 +60,7 @@ interface TooltipData {
   id: string;
   name: string;
   unit?: ElectionUnitSummary;
+  isContextCounty?: boolean;
 }
 
 const TAIWAN_CENTER: [number, number] = [120.95, 23.65];
@@ -85,13 +93,18 @@ export function ElectionMap({
   const mapRef = useRef<maplibregl.Map | null>(null);
   const hoveredIdRef = useRef<string | number | null>(null);
   const hoveredFidRef = useRef<string | null>(null);
+  const prefetchTimerRef = useRef<number | null>(null);
+  const baseZoomRef = useRef<number>(TAIWAN_ZOOM);
+  const animatingUntilRef = useRef<number>(0);
   const [tooltipData, setTooltipData] = useState<TooltipData | null>(null);
   const [mapReady, setMapReady] = useState(false);
 
   // Keep latest callbacks/props in refs for MapLibre event listeners
   const propsRef = useRef({
     level,
+    viewKey,
     unitMap,
+    selectedCounty,
     selectedVillage,
     onSelectCounty,
     onSelectTown,
@@ -100,7 +113,9 @@ export function ElectionMap({
   });
   propsRef.current = {
     level,
+    viewKey,
     unitMap,
+    selectedCounty,
     selectedVillage,
     onSelectCounty,
     onSelectTown,
@@ -111,7 +126,6 @@ export function ElectionMap({
   const isReferendum = viewKey === 'referendum';
 
   // GeoJSON enrichment: NEVER depends on is3D, selectedVillage, or highlightedMemberIds!
-  // This avoids expensive WebGL re-triangulation on hover, selection, or 2D/3D toggle.
   const enrichedActiveGeo = useMemo<FeatureCollection>(() => {
     if (!activeGeo) return { type: 'FeatureCollection', features: [] };
 
@@ -145,6 +159,12 @@ export function ElectionMap({
     };
   }, [activeGeo, unitMap, isReferendum, darkMode, extrusionMetric, level]);
 
+  // Precompute clean single-point label positions for active regions
+  const labelPointsGeo = useMemo<FeatureCollection>(() => {
+    if (!activeGeo) return { type: 'FeatureCollection', features: [] };
+    return buildLabelPoints(activeGeo);
+  }, [activeGeo]);
+
   // Initialize MapLibre once
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
@@ -153,6 +173,7 @@ export function ElectionMap({
       container: containerRef.current,
       style: {
         version: 8,
+        glyphs: 'https://demotiles.maplibre.org/font/{fontstack}/{range}.pbf',
         sources: {},
         layers: [
           {
@@ -160,11 +181,12 @@ export function ElectionMap({
             type: 'background',
             paint: {
               'background-color': darkMode ? '#0E141C' : '#EBF1F5',
-              'background-color-transition': { duration: 300 },
+              'background-color-transition': { duration: 280 },
             },
           },
         ],
       },
+      localIdeographFontFamily: "'Noto Sans TC', 'PingFang TC', 'Microsoft JhengHei', sans-serif",
       center: TAIWAN_CENTER,
       zoom: TAIWAN_ZOOM,
       minZoom: 5.5,
@@ -190,14 +212,19 @@ export function ElectionMap({
         data: { type: 'FeatureCollection', features: [] },
       });
 
-      // Muted background Taiwan landmass context when drilled down
+      map.addSource('active-labels-src', {
+        type: 'geojson',
+        data: { type: 'FeatureCollection', features: [] },
+      });
+
+      // Muted background Taiwan landmass context when drilled down (clickable to jump to neighbor county!)
       map.addLayer({
         id: 'context-fill',
         type: 'fill',
         source: 'context-geo',
         paint: {
           'fill-color': darkMode ? '#1A222C' : '#E3DFD7',
-          'fill-opacity': 0.55,
+          'fill-opacity': 0.58,
         },
       });
 
@@ -207,7 +234,7 @@ export function ElectionMap({
         source: 'context-geo',
         paint: {
           'line-color': darkMode ? '#293442' : '#CFC9BE',
-          'line-width': 0.8,
+          'line-width': 0.85,
         },
       });
 
@@ -218,11 +245,11 @@ export function ElectionMap({
         source: 'active-geo',
         paint: {
           'fill-color': ['get', 'fillColor'],
-          'fill-color-transition': { duration: 320 },
+          'fill-color-transition': { duration: 280 },
           'fill-opacity': [
             'case',
             ['boolean', ['feature-state', 'hover'], false],
-            0.96,
+            0.97,
             0.86,
           ],
         },
@@ -238,9 +265,9 @@ export function ElectionMap({
         },
         paint: {
           'fill-extrusion-color': ['get', 'fillColor'],
-          'fill-extrusion-color-transition': { duration: 320 },
+          'fill-extrusion-color-transition': { duration: 280 },
           'fill-extrusion-height': ['get', 'height'],
-          'fill-extrusion-height-transition': { duration: 420 },
+          'fill-extrusion-height-transition': { duration: 380 },
           'fill-extrusion-base': 0,
           'fill-extrusion-opacity': 0.92,
         },
@@ -263,7 +290,7 @@ export function ElectionMap({
         },
       });
 
-      // Dynamic filter-based highlight layer (instant, zero setData cost!)
+      // Dynamic filter-based highlight layer (0ms, no setData!)
       map.addLayer({
         id: 'active-highlight',
         type: 'line',
@@ -272,6 +299,26 @@ export function ElectionMap({
         paint: {
           'line-color': darkMode ? '#FBBF24' : '#1C1B19',
           'line-width': 3.0,
+        },
+      });
+
+      // On-map region name labels (native CJK canvas rendering + auto collision avoidance!)
+      map.addLayer({
+        id: 'active-labels',
+        type: 'symbol',
+        source: 'active-labels-src',
+        layout: {
+          'text-field': ['get', 'name'],
+          'text-font': ['Open Sans Regular'],
+          'text-size': 12,
+          'text-anchor': 'center',
+          'text-padding': 4,
+          'text-allow-overlap': false,
+        },
+        paint: {
+          'text-color': darkMode ? '#F3F5F8' : '#1C1B19',
+          'text-halo-color': darkMode ? 'rgba(14, 20, 28, 0.88)' : 'rgba(255, 255, 255, 0.92)',
+          'text-halo-width': 1.8,
         },
       });
 
@@ -284,6 +331,22 @@ export function ElectionMap({
         const tx = Math.max(10, Math.min(x + 16, maxW));
         const ty = Math.max(12, y - 12);
         el.style.transform = `translate3d(${tx}px, ${ty}px, 0)`;
+      };
+
+      const schedulePrefetch = (fid: string) => {
+        if (prefetchTimerRef.current !== null) {
+          window.clearTimeout(prefetchTimerRef.current);
+        }
+        prefetchTimerRef.current = window.setTimeout(() => {
+          const { level: curLevel, viewKey: vk } = propsRef.current;
+          if (curLevel === 'national') {
+            void loadTownsGeo(fid).catch(() => {});
+            void loadCounty(vk, fid).catch(() => {});
+          } else if (curLevel === 'county') {
+            void loadVillagesGeo(fid).catch(() => {});
+            void loadTown(vk, fid).catch(() => {});
+          }
+        }, 70);
       };
 
       const handleMove = (e: maplibregl.MapLayerMouseEvent) => {
@@ -300,24 +363,26 @@ export function ElectionMap({
         const fid = String(feat.properties?.id ?? '');
         const fname = String(feat.properties?.name ?? '');
 
-        // Move DOM directly without React re-render!
         positionTooltip(e.point.x, e.point.y);
 
-        // Only trigger React state update when hovered feature actually changes
         if (hoveredFidRef.current !== fid) {
           hoveredFidRef.current = fid;
           setTooltipData({
             id: fid,
             name: fname,
             unit: propsRef.current.unitMap[fid],
+            isContextCounty: false,
           });
-          // Ensure position is applied on next frame when tooltip mounts
+          schedulePrefetch(fid);
           requestAnimationFrame(() => positionTooltip(e.point.x, e.point.y));
         }
       };
 
       const handleLeave = () => {
-        map.getCanvas().style.cursor = propsRef.current.level !== 'national' ? 'zoom-out' : '';
+        if (prefetchTimerRef.current !== null) {
+          window.clearTimeout(prefetchTimerRef.current);
+          prefetchTimerRef.current = null;
+        }
         if (hoveredIdRef.current !== null) {
           map.setFeatureState({ source: 'active-geo', id: hoveredIdRef.current }, { hover: false });
           hoveredIdRef.current = null;
@@ -326,18 +391,57 @@ export function ElectionMap({
           hoveredFidRef.current = null;
           setTooltipData(null);
         }
+        map.getCanvas().style.cursor = propsRef.current.level !== 'national' ? 'zoom-out' : '';
       };
 
-      // Unified map click handler:
-      // - Click an active polygon -> drill down (or toggle village)
-      // - Click outside active polygons (ocean or surrounding landmass) -> step back up one level!
-      map.on('click', (e) => {
+      // Hover over muted neighbor county -> show quick jump tooltip + prefetch it!
+      const handleContextMove = (e: maplibregl.MapLayerMouseEvent) => {
+        // Ignore if cursor is actually on top of an active polygon
         const activeHits = map.queryRenderedFeatures(e.point, {
           layers: interactiveLayers.filter((id) => map.getLayoutProperty(id, 'visibility') !== 'none'),
         });
+        if (activeHits.length > 0) return;
+
+        const feat = e.features?.[0];
+        if (!feat) return;
+        const cid = String(feat.properties?.id ?? '');
+        const cname = String(feat.properties?.name ?? '');
+        if (cid === propsRef.current.selectedCounty?.id) return;
+
+        map.getCanvas().style.cursor = 'pointer';
+        positionTooltip(e.point.x, e.point.y);
+        const key = `ctx-${cid}`;
+        if (hoveredFidRef.current !== key) {
+          hoveredFidRef.current = key;
+          setTooltipData({ id: cid, name: cname, isContextCounty: true });
+          // Prefetch neighbor county on hover too!
+          void loadTownsGeo(cid).catch(() => {});
+          void loadCounty(propsRef.current.viewKey, cid).catch(() => {});
+          requestAnimationFrame(() => positionTooltip(e.point.x, e.point.y));
+        }
+      };
+
+      const handleContextLeave = () => {
+        if (hoveredFidRef.current?.startsWith('ctx-')) {
+          hoveredFidRef.current = null;
+          setTooltipData(null);
+          map.getCanvas().style.cursor = propsRef.current.level !== 'national' ? 'zoom-out' : '';
+        }
+      };
+
+      // Unified click handler:
+      // 1) Active polygon -> drill down (or toggle selected village)
+      // 2) Neighbor muted county -> jump directly to that county!
+      // 3) Ocean / empty background -> step back one level!
+      map.on('click', (e) => {
+        const visibleActive = interactiveLayers.filter(
+          (id) => map.getLayoutProperty(id, 'visibility') !== 'none'
+        );
+        const activeHits = map.queryRenderedFeatures(e.point, { layers: visibleActive });
 
         const {
           level: curLevel,
+          selectedCounty: curCounty,
           selectedVillage: curVillage,
           onSelectCounty: selC,
           onSelectTown: selT,
@@ -354,13 +458,48 @@ export function ElectionMap({
           } else if (curLevel === 'county') {
             selT(fid, fname);
           } else if (curLevel === 'village' && curVillage?.id === fid) {
-            // Clicking the already-selected village returns to town overview
             stepBack();
           } else {
             selV(fid, fname);
           }
-        } else if (curLevel !== 'national') {
-          // Clicked outside active region -> go back one level!
+          return;
+        }
+
+        if (curLevel !== 'national') {
+          const ctxHits = map.queryRenderedFeatures(e.point, { layers: ['context-fill'] });
+          if (ctxHits.length > 0) {
+            const cFeat = ctxHits[0];
+            const cid = String(cFeat.properties?.id ?? '');
+            const cname = String(cFeat.properties?.name ?? '');
+            if (cid && cid !== curCounty?.id) {
+              selC(cid, cname);
+              return;
+            }
+          }
+          // Clicked ocean / empty space -> step back up one level
+          stepBack();
+        }
+      });
+
+      // Quick right-click (without drag) steps back one level
+      map.on('contextmenu', (e) => {
+        if (propsRef.current.level !== 'national') {
+          e.preventDefault();
+          propsRef.current.onStepBack();
+        }
+      });
+
+      // Zoom-out auto-return: smoothly step back when user zooms out past threshold
+      map.on('zoomend', (e) => {
+        if (!e.originalEvent) return; // Ignore programmatic flyTo/fitBounds!
+        if (Date.now() < animatingUntilRef.current) return;
+        const { level: curLevel, onStepBack: stepBack } = propsRef.current;
+        const z = map.getZoom();
+        if ((curLevel === 'town' || curLevel === 'village') && z < Math.max(8.8, baseZoomRef.current - 1.35)) {
+          animatingUntilRef.current = Date.now() + 750;
+          stepBack();
+        } else if (curLevel === 'county' && z < Math.min(7.4, baseZoomRef.current - 1.15)) {
+          animatingUntilRef.current = Date.now() + 750;
           stepBack();
         }
       });
@@ -369,12 +508,15 @@ export function ElectionMap({
         map.on('mousemove', layerId, handleMove);
         map.on('mouseleave', layerId, handleLeave);
       });
+      map.on('mousemove', 'context-fill', handleContextMove);
+      map.on('mouseleave', 'context-fill', handleContextLeave);
 
       setMapReady(true);
     });
 
     mapRef.current = map;
     return () => {
+      if (prefetchTimerRef.current !== null) window.clearTimeout(prefetchTimerRef.current);
       map.remove();
       mapRef.current = null;
     };
@@ -391,7 +533,7 @@ export function ElectionMap({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [level, onStepBack]);
 
-  // Update dark/light theme paint properties
+  // Update dark/light theme paint properties (including labels!)
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !mapReady) return;
@@ -400,6 +542,12 @@ export function ElectionMap({
     map.setPaintProperty('context-line', 'line-color', darkMode ? '#293442' : '#CFC9BE');
     map.setPaintProperty('active-line', 'line-color', darkMode ? '#11161D' : '#FFFFFF');
     map.setPaintProperty('active-highlight', 'line-color', darkMode ? '#FBBF24' : '#1C1B19');
+    map.setPaintProperty('active-labels', 'text-color', darkMode ? '#F3F5F8' : '#1C1B19');
+    map.setPaintProperty(
+      'active-labels',
+      'text-halo-color',
+      darkMode ? 'rgba(14, 20, 28, 0.88)' : 'rgba(255, 255, 255, 0.92)'
+    );
   }, [darkMode, mapReady]);
 
   // Update context geo source (Taiwan counties underneath)
@@ -412,7 +560,7 @@ export function ElectionMap({
     }
   }, [contextGeo, level, mapReady]);
 
-  // Update active geo source whenever enriched data changes
+  // Update active geo & label sources
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !mapReady) return;
@@ -424,6 +572,20 @@ export function ElectionMap({
       src.setData(enrichedActiveGeo);
     }
   }, [enrichedActiveGeo, mapReady]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !mapReady) return;
+    const lblSrc = map.getSource('active-labels-src') as maplibregl.GeoJSONSource | undefined;
+    if (lblSrc) {
+      lblSrc.setData(labelPointsGeo);
+      map.setLayoutProperty(
+        'active-labels',
+        'text-size',
+        level === 'national' ? 12 : level === 'county' ? 12 : 11
+      );
+    }
+  }, [labelPointsGeo, level, mapReady]);
 
   // Instant filter update for selected village / highlighted district (0ms, no setData!)
   useEffect(() => {
@@ -441,15 +603,15 @@ export function ElectionMap({
     if (is3D) {
       map.setLayoutProperty('active-extrusion', 'visibility', 'visible');
       map.setLayoutProperty('active-fill', 'visibility', 'none');
-      map.easeTo({ pitch: 46, bearing: -14, duration: 550 });
+      map.easeTo({ pitch: 46, bearing: -14, duration: 520 });
     } else {
       map.setLayoutProperty('active-fill', 'visibility', 'visible');
       map.setLayoutProperty('active-extrusion', 'visibility', 'none');
-      map.easeTo({ pitch: 0, bearing: 0, duration: 450 });
+      map.easeTo({ pitch: 0, bearing: 0, duration: 420 });
     }
   }, [is3D, mapReady]);
 
-  // Smooth flyTo / fitBounds ONLY when activeGeo geometry changes (not on village click or tab switch!)
+  // Smooth flyTo / fitBounds ONLY when activeGeo geometry changes
   const prevGeoRef = useRef<FeatureCollection | null>(null);
   useEffect(() => {
     const map = mapRef.current;
@@ -457,13 +619,16 @@ export function ElectionMap({
     if (prevGeoRef.current === activeGeo) return;
     prevGeoRef.current = activeGeo;
 
+    animatingUntilRef.current = Date.now() + 850;
+
     if (level === 'national') {
+      baseZoomRef.current = TAIWAN_ZOOM;
       map.flyTo({
         center: TAIWAN_CENTER,
         zoom: TAIWAN_ZOOM,
         pitch: is3D ? 46 : 0,
         bearing: is3D ? -14 : 0,
-        duration: 650,
+        duration: 620,
         essential: true,
       });
       return;
@@ -473,10 +638,13 @@ export function ElectionMap({
     if (bbox) {
       map.fitBounds(bbox, {
         padding: { top: 68, bottom: 72, left: 48, right: 48 },
-        duration: 650,
+        duration: 620,
         maxZoom: level === 'county' ? 11.2 : 13.8,
         pitch: is3D ? 46 : 0,
         bearing: is3D ? -14 : 0,
+      });
+      map.once('moveend', () => {
+        baseZoomRef.current = map.getZoom();
       });
     }
   }, [activeGeo, level, mapReady]);
@@ -497,7 +665,8 @@ export function ElectionMap({
   const handleQuickJump = (center: [number, number], zoom: number) => {
     const map = mapRef.current;
     if (!map) return;
-    map.flyTo({ center, zoom, duration: 650, essential: true });
+    animatingUntilRef.current = Date.now() + 800;
+    map.flyTo({ center, zoom, duration: 620, essential: true });
   };
 
   return (
@@ -511,7 +680,7 @@ export function ElectionMap({
             type="button"
             className="map-back-btn"
             onClick={onStepBack}
-            title="返回上一層（也可點擊地圖空白處或按 Esc）"
+            title="返回上一層（也可點海洋空白處、右鍵、滾輪縮小或按 Esc）"
           >
             <ArrowLeft size={14} />
             <span>返回上一層</span>
@@ -644,59 +813,73 @@ export function ElectionMap({
       {/* Zero-rerender GPU-positioned Floating Cursor Tooltip */}
       {tooltipData && (
         <div ref={tooltipElRef} className="map-tooltip">
-          <div className="tooltip-header">
-            <strong>{tooltipData.name}</strong>
-            {tooltipData.unit?.districtName && (
-              <span className="tooltip-dist">{tooltipData.unit.districtName}</span>
-            )}
-          </div>
-          {!tooltipData.unit ? (
-            <div className="tooltip-empty">本區無此項選舉資料</div>
-          ) : isReferendum ? (
-            <div className="tooltip-body">
-              <div className="tooltip-row">
-                <span style={{ color: '#0E8A84', fontWeight: 600 }}>同意</span>
-                <span className="tabular-nums">
-                  {formatNumber(tooltipData.unit.agree)} ({formatPct(tooltipData.unit.agreePct)})
-                </span>
+          {tooltipData.isContextCounty ? (
+            <>
+              <div className="tooltip-header">
+                <strong>{tooltipData.name}</strong>
+                <span className="tooltip-dist">鄰近縣市</span>
               </div>
-              <div className="tooltip-row">
-                <span style={{ color: '#C84B31', fontWeight: 600 }}>不同意</span>
-                <span className="tabular-nums">
-                  {formatNumber(tooltipData.unit.disagree)} (
-                  {formatPct(tooltipData.unit.disagreePct)})
-                </span>
+              <div className="tooltip-hint" style={{ marginTop: 2, borderTop: 'none', paddingTop: 0 }}>
+                點擊直接飛移切換至此縣市
               </div>
-            </div>
+            </>
           ) : (
-            <div className="tooltip-body">
-              <div className="tooltip-leader">
-                <span
-                  className="legend-swatch"
-                  style={{ backgroundColor: getPartyColor(tooltipData.unit.leadingParty) }}
-                />
-                <span className="tooltip-leader-name">
-                  {tooltipData.unit.leadingName || getPartyShort(tooltipData.unit.leadingParty)}
-                </span>
-                <span className="tooltip-pct tabular-nums">
-                  {formatPct(tooltipData.unit.leadingPct)}
-                </span>
-              </div>
-              <div className="tooltip-meta tabular-nums">
-                <span>有效票 {formatNumber(tooltipData.unit.valid)}</span>
-                {tooltipData.unit.margin > 0 && (
-                  <span>差 {formatNumber(tooltipData.unit.margin)}</span>
+            <>
+              <div className="tooltip-header">
+                <strong>{tooltipData.name}</strong>
+                {tooltipData.unit?.districtName && (
+                  <span className="tooltip-dist">{tooltipData.unit.districtName}</span>
                 )}
               </div>
-            </div>
+              {!tooltipData.unit ? (
+                <div className="tooltip-empty">本區無此項選舉資料</div>
+              ) : isReferendum ? (
+                <div className="tooltip-body">
+                  <div className="tooltip-row">
+                    <span style={{ color: '#0E8A84', fontWeight: 600 }}>同意</span>
+                    <span className="tabular-nums">
+                      {formatNumber(tooltipData.unit.agree)} ({formatPct(tooltipData.unit.agreePct)})
+                    </span>
+                  </div>
+                  <div className="tooltip-row">
+                    <span style={{ color: '#C84B31', fontWeight: 600 }}>不同意</span>
+                    <span className="tabular-nums">
+                      {formatNumber(tooltipData.unit.disagree)} (
+                      {formatPct(tooltipData.unit.disagreePct)})
+                    </span>
+                  </div>
+                </div>
+              ) : (
+                <div className="tooltip-body">
+                  <div className="tooltip-leader">
+                    <span
+                      className="legend-swatch"
+                      style={{ backgroundColor: getPartyColor(tooltipData.unit.leadingParty) }}
+                    />
+                    <span className="tooltip-leader-name">
+                      {tooltipData.unit.leadingName || getPartyShort(tooltipData.unit.leadingParty)}
+                    </span>
+                    <span className="tooltip-pct tabular-nums">
+                      {formatPct(tooltipData.unit.leadingPct)}
+                    </span>
+                  </div>
+                  <div className="tooltip-meta tabular-nums">
+                    <span>有效票 {formatNumber(tooltipData.unit.valid)}</span>
+                    {tooltipData.unit.margin > 0 && (
+                      <span>差 {formatNumber(tooltipData.unit.margin)}</span>
+                    )}
+                  </div>
+                </div>
+              )}
+              <div className="tooltip-hint">
+                {level === 'national'
+                  ? '點擊進入縣市鄉鎮地圖'
+                  : level === 'county'
+                  ? '點擊進村里・右鍵／滾輪縮小回全臺'
+                  : '點擊看投開票所・右鍵／滾輪縮小回上層'}
+              </div>
+            </>
           )}
-          <div className="tooltip-hint">
-            {level === 'national'
-              ? '點擊進入縣市鄉鎮地圖'
-              : level === 'county'
-              ? '點擊進入村里地圖・點空白處回全臺'
-              : '點擊檢視投開票所・點空白處回上一層'}
-          </div>
         </div>
       )}
     </div>

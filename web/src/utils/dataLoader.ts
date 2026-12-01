@@ -122,3 +122,72 @@ export function computeSmartBbox(
     [maxLng, maxLat],
   ];
 }
+
+/**
+ * Compute one clean label point per feature using the largest polygon ring's
+ * centroid (avoids duplicate labels on MultiPolygon islands).
+ */
+export function buildLabelPoints(fc: FeatureCollection): FeatureCollection {
+  const ringArea = (ring: Position[]): number => {
+    let area = 0;
+    for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+      area += (ring[j][0] + ring[i][0]) * (ring[j][1] - ring[i][1]);
+    }
+    return Math.abs(area * 0.5);
+  };
+
+  const ringCenter = (ring: Position[]): [number, number] => {
+    let minX = Infinity,
+      minY = Infinity,
+      maxX = -Infinity,
+      maxY = -Infinity;
+    for (const [x, y] of ring) {
+      if (x < minX) minX = x;
+      if (y < minY) minY = y;
+      if (x > maxX) maxX = x;
+      if (y > maxY) maxY = y;
+    }
+    return [(minX + maxX) / 2, (minY + maxY) / 2];
+  };
+
+  const features: FeatureCollection['features'] = [];
+  for (const f of fc.features) {
+    if (!f.geometry) continue;
+    let bestRing: Position[] | null = null;
+    let bestArea = -1;
+
+    if (f.geometry.type === 'Polygon') {
+      bestRing = f.geometry.coordinates[0] || null;
+    } else if (f.geometry.type === 'MultiPolygon') {
+      for (const poly of f.geometry.coordinates) {
+        const outer = poly[0];
+        if (!outer) continue;
+        // Skip extreme far-south islands like Taiping/Dongsha
+        if (outer[0] && outer[0][1] < 21.5) continue;
+        const a = ringArea(outer);
+        if (a > bestArea) {
+          bestArea = a;
+          bestRing = outer;
+        }
+      }
+    }
+
+    if (bestRing && bestRing.length > 0) {
+      const [lng, lat] = ringCenter(bestRing);
+      features.push({
+        type: 'Feature',
+        properties: {
+          id: String(f.properties?.id ?? ''),
+          name: String(f.properties?.name ?? ''),
+        },
+        geometry: {
+          type: 'Point',
+          coordinates: [lng, lat],
+        },
+      });
+    }
+  }
+
+  return { type: 'FeatureCollection', features };
+}
+
