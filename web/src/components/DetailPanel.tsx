@@ -1,11 +1,13 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  Award,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   Info,
   MapPin,
+  Search,
   Vote,
 } from 'lucide-react';
 import type {
@@ -71,12 +73,13 @@ export function DetailPanel({
 }: DetailPanelProps) {
   const [expandedStation, setExpandedStation] = useState<string | null>(null);
   const [showUnmatched, setShowUnmatched] = useState(false);
+  const [subFilter, setSubFilter] = useState('');
 
   const isReferendum = viewKey === 'referendum';
 
   // Resolve current focused unit & title
   let title = '全臺總覽';
-  let subtitle = nationalData ? `${nationalData.label}・${nationalData.sublabel}` : '';
+  const subtitle = nationalData ? `${nationalData.label}・${nationalData.sublabel}` : '';
   let currentUnit: ElectionUnitSummary | null = null;
   let activeDistrict: DistrictData | null = null;
 
@@ -120,10 +123,8 @@ export function DetailPanel({
     null;
   const provenance = activeDistrict?.provenance ?? currentUnit?.provenance ?? null;
 
-  // Candidate list to render
   const candidates: CandidateVote[] = activeDistrict?.candidates ?? currentUnit?.candidates ?? [];
 
-  // Party seat/vote summaries for aggregated levels
   const partySeats =
     level === 'national'
       ? nationalData?.summary.partySeats
@@ -133,7 +134,6 @@ export function DetailPanel({
       ? nationalData?.summary.partyVotes
       : currentUnit?.partyVotes;
 
-  // Districts available at current level
   const districts: DistrictData[] =
     level === 'county'
       ? countyData?.districts ?? []
@@ -142,46 +142,69 @@ export function DetailPanel({
       : [];
 
   // Child regions list for direct sidebar drill-down
-  const childList: Array<{ id: string; name: string; unit: ElectionUnitSummary; onClick: () => void }> = [];
-  if (level === 'national' && nationalData) {
-    Object.values(nationalData.counties)
-      .sort((a, b) => (b.valid || 0) - (a.valid || 0))
-      .forEach((c) => {
-        childList.push({
-          id: c.id,
-          name: c.name,
-          unit: c,
-          onClick: () => onSelectCounty(c.id, c.name),
+  const childList = useMemo(() => {
+    const items: Array<{ id: string; name: string; unit: ElectionUnitSummary; onClick: () => void }> = [];
+    if (level === 'national' && nationalData) {
+      Object.values(nationalData.counties)
+        .sort((a, b) => (b.valid || 0) - (a.valid || 0))
+        .forEach((c) => {
+          items.push({
+            id: c.id,
+            name: c.name,
+            unit: c,
+            onClick: () => onSelectCounty(c.id, c.name),
+          });
         });
-      });
-  } else if (level === 'county' && countyData) {
-    Object.values(countyData.townships)
-      .sort((a, b) => (b.valid || 0) - (a.valid || 0))
-      .forEach((t) => {
-        childList.push({
-          id: t.id,
-          name: t.name,
-          unit: t,
-          onClick: () => onSelectTown(t.id, t.name),
+    } else if (level === 'county' && countyData) {
+      Object.values(countyData.townships)
+        .sort((a, b) => (b.valid || 0) - (a.valid || 0))
+        .forEach((t) => {
+          items.push({
+            id: t.id,
+            name: t.name,
+            unit: t,
+            onClick: () => onSelectTown(t.id, t.name),
+          });
         });
-      });
-  } else if (level === 'town' && townData) {
-    Object.values(townData.villages)
-      .sort((a, b) => (b.valid || 0) - (a.valid || 0))
-      .forEach((v) => {
-        childList.push({
-          id: v.id,
-          name: v.name,
-          unit: v,
-          onClick: () => onSelectVillage(v.id, v.name),
+    } else if (level === 'town' && townData) {
+      Object.values(townData.villages)
+        .sort((a, b) => (b.valid || 0) - (a.valid || 0))
+        .forEach((v) => {
+          items.push({
+            id: v.id,
+            name: v.name,
+            unit: v,
+            onClick: () => onSelectVillage(v.id, v.name),
+          });
         });
-      });
-  }
+    }
+    return items;
+  }, [level, nationalData, countyData, townData, onSelectCounty, onSelectTown, onSelectVillage]);
+
+  const filteredChildren = useMemo(() => {
+    const q = subFilter.trim();
+    if (!q) return childList;
+    const norm = q.replace(/台/g, '臺');
+    return childList.filter((item) => item.name.includes(q) || item.name.includes(norm));
+  }, [childList, subFilter]);
+
+  const maxChildValid = useMemo(
+    () => Math.max(1, ...childList.map((i) => i.unit.valid || 0)),
+    [childList]
+  );
+
+  // Leading highlight for single-winner / unit hero banner
+  const topCandidate = candidates[0] ?? null;
+  const heroColor = isReferendum
+    ? ((level === 'national' ? nationalData?.summary.agreePct : currentUnit?.agreePct) ?? 0) >= 50
+      ? '#0E8A84'
+      : '#C84B31'
+    : getPartyColor(topCandidate?.party ?? currentUnit?.leadingParty);
 
   return (
     <aside className="detail-panel" aria-label="選舉資料明細面板">
       <div key={panelKey} className="panel-content panel-enter">
-        {/* Header */}
+        {/* Editorial Header */}
         <header className="panel-header">
           <div className="panel-badges">
             <span className="level-badge">{activeDistrict ? '選舉區明細' : LEVEL_BADGE[level]}</span>
@@ -227,7 +250,7 @@ export function DetailPanel({
           </div>
         )}
 
-        {/* Empty state when area has no such election (e.g., Taipei in Township Mayor) */}
+        {/* Empty state when area has no such election */}
         {!loading && level !== 'national' && !currentUnit && !activeDistrict ? (
           <div className="empty-state">
             <Vote size={28} />
@@ -240,6 +263,32 @@ export function DetailPanel({
           </div>
         ) : (
           <>
+            {/* Editorial Leading Result Spotlight */}
+            {(topCandidate || (currentUnit?.leadingName && !isReferendum)) && (
+              <div
+                className="spotlight-banner"
+                style={{ '--spot-color': heroColor } as React.CSSProperties}
+              >
+                <div className="spotlight-left">
+                  <span className="spotlight-eyebrow">
+                    <Award size={12} />
+                    {candidates.length > 0 ? '最高票領先' : '該區領先政黨'}
+                  </span>
+                  <div className="spotlight-name">
+                    {topCandidate ? topCandidate.name : currentUnit?.leadingName}
+                  </div>
+                </div>
+                <div className="spotlight-right tabular-nums">
+                  <span className="spotlight-pct">
+                    {formatPct(topCandidate ? topCandidate.pct : currentUnit?.leadingPct)}
+                  </span>
+                  <span className="spotlight-votes">
+                    {formatNumber(topCandidate ? topCandidate.votes : currentUnit?.leadingVotes)} 票
+                  </span>
+                </div>
+              </div>
+            )}
+
             {/* KPI Summary Row */}
             <section className="kpi-grid">
               <div className="kpi-card">
@@ -247,6 +296,11 @@ export function DetailPanel({
                 <strong className="kpi-value">
                   <AnimatedNumber value={turnout} decimals={2} suffix="%" />
                 </strong>
+                {turnout !== null && (
+                  <div className="kpi-micro-bar">
+                    <div className="kpi-micro-fill" style={{ width: `${Math.min(100, turnout)}%` }} />
+                  </div>
+                )}
               </div>
               <div className="kpi-card">
                 <span className="kpi-label">有效票數</span>
@@ -390,7 +444,7 @@ export function DetailPanel({
                       <div
                         key={`${c.no}-${c.name}`}
                         className={`candidate-row ${c.elected ? 'is-elected' : ''}`}
-                        style={{ animationDelay: `${Math.min(idx * 35, 280)}ms` }}
+                        style={{ animationDelay: `${Math.min(idx * 28, 240)}ms` }}
                       >
                         <div className="cand-top">
                           <div className="cand-identity">
@@ -399,9 +453,9 @@ export function DetailPanel({
                             <span
                               className="party-pill"
                               style={{
-                                backgroundColor: `${partyColor}1A`,
+                                backgroundColor: `${partyColor}18`,
                                 color: partyColor,
-                                borderColor: `${partyColor}44`,
+                                borderColor: `${partyColor}38`,
                               }}
                             >
                               {getPartyShort(c.party)}
@@ -594,42 +648,66 @@ export function DetailPanel({
                       ? '各鄉鎮市區結果（點擊下鑽）'
                       : '各村里結果（點擊檢視投開票所）'}
                   </h3>
-                  <span className="section-count">{childList.length} 區</span>
+                  <span className="section-count">{filteredChildren.length} 區</span>
                 </div>
+
+                {childList.length > 10 && (
+                  <div className="subfilter-wrap">
+                    <Search size={13} className="subfilter-icon" />
+                    <input
+                      type="text"
+                      className="subfilter-input"
+                      placeholder="快速篩選區域名稱…"
+                      value={subFilter}
+                      onChange={(e) => setSubFilter(e.target.value)}
+                    />
+                  </div>
+                )}
+
                 <div className="subregion-list">
-                  {childList.map((item) => (
-                    <button
-                      key={item.id}
-                      type="button"
-                      className="subregion-row"
-                      onClick={item.onClick}
-                    >
-                      <div className="subregion-left">
-                        <span
-                          className="legend-swatch"
-                          style={{
-                            backgroundColor: isReferendum
-                              ? (item.unit.agreePct ?? 0) >= 50
-                                ? '#0E8A84'
-                                : '#C84B31'
-                              : getPartyColor(item.unit.leadingParty),
-                          }}
-                        />
-                        <span className="subregion-name">{item.name}</span>
-                      </div>
-                      <div className="subregion-right tabular-nums">
-                        <span className="subregion-leader">
-                          {isReferendum
-                            ? `同意 ${formatPct(item.unit.agreePct)}`
-                            : item.unit.leadingName
-                            ? `${item.unit.leadingName}`
-                            : getPartyShort(item.unit.leadingParty)}
-                        </span>
-                        <span className="subregion-votes">{formatNumber(item.unit.valid)} 票</span>
-                        <ChevronRight size={14} className="subregion-arrow" />
-                      </div>
-                    </button>
-                  ))}
+                  {filteredChildren.map((item) => {
+                    const swatchColor = isReferendum
+                      ? (item.unit.agreePct ?? 0) >= 50
+                        ? '#0E8A84'
+                        : '#C84B31'
+                      : getPartyColor(item.unit.leadingParty);
+                    const barRatio = Math.max(4, Math.round(((item.unit.valid || 0) / maxChildValid) * 100));
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        className="subregion-row"
+                        onClick={item.onClick}
+                      >
+                        <div className="subregion-main">
+                          <div className="subregion-left">
+                            <span
+                              className="legend-swatch"
+                              style={{ backgroundColor: swatchColor }}
+                            />
+                            <span className="subregion-name">{item.name}</span>
+                          </div>
+                          <div className="subregion-right tabular-nums">
+                            <span className="subregion-leader">
+                              {isReferendum
+                                ? `同意 ${formatPct(item.unit.agreePct)}`
+                                : item.unit.leadingName
+                                ? item.unit.leadingName
+                                : getPartyShort(item.unit.leadingParty)}
+                            </span>
+                            <span className="subregion-votes">{formatNumber(item.unit.valid)} 票</span>
+                            <ChevronRight size={14} className="subregion-arrow" />
+                          </div>
+                        </div>
+                        <div className="subregion-bar-track">
+                          <div
+                            className="subregion-bar-fill"
+                            style={{ width: `${barRatio}%`, backgroundColor: swatchColor }}
+                          />
+                        </div>
+                      </button>
+                    );
+                  })}
                 </div>
               </section>
             )}
@@ -657,22 +735,24 @@ export function DetailPanel({
                         className="subregion-row"
                         onClick={() => onSelectVillage(uv.id, uv.name)}
                       >
-                        <div className="subregion-left">
-                          <span
-                            className="legend-swatch"
-                            style={{
-                              backgroundColor: isReferendum
-                                ? (uv.agreePct ?? 0) >= 50
-                                  ? '#0E8A84'
-                                  : '#C84B31'
-                                : getPartyColor(uv.leadingParty),
-                            }}
-                          />
-                          <span className="subregion-name">{uv.name}</span>
-                        </div>
-                        <div className="subregion-right tabular-nums">
-                          <span>{formatNumber(uv.valid)} 票</span>
-                          <ChevronRight size={14} />
+                        <div className="subregion-main">
+                          <div className="subregion-left">
+                            <span
+                              className="legend-swatch"
+                              style={{
+                                backgroundColor: isReferendum
+                                  ? (uv.agreePct ?? 0) >= 50
+                                    ? '#0E8A84'
+                                    : '#C84B31'
+                                  : getPartyColor(uv.leadingParty),
+                              }}
+                            />
+                            <span className="subregion-name">{uv.name}</span>
+                          </div>
+                          <div className="subregion-right tabular-nums">
+                            <span>{formatNumber(uv.valid)} 票</span>
+                            <ChevronRight size={14} />
+                          </div>
                         </div>
                       </button>
                     ))}

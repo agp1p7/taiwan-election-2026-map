@@ -752,6 +752,7 @@ export function ElectionMap({
   return (
     <div className="map-stage">
       <div ref={containerRef} className="map-canvas" />
+      <div className="map-vignette" aria-hidden="true" />
 
       {/* Top-Left Back Button + Breadcrumb Navigation */}
       <div className="map-top-left-bar">
