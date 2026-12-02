@@ -11,6 +11,8 @@ data/source/geo/*.zip
 data/source/geo/county/
 data/source/geo/town/
 data/source/geo/village/
+data/source/geo/village_latest/
+data/source/geo/villages_1151126/
 
 # OS / Editor
 .DS_Store
