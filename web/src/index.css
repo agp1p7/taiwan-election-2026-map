@@ -1610,18 +1610,50 @@ body,
 
   .top-header {
     flex-wrap: wrap;
-    padding: 10px 14px;
+    gap: 8px;
+    padding: 9px 12px;
+  }
+
+  .brand-title {
+    font-size: 1.02rem;
+  }
+
+  .header-controls {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .search-wrap {
+    flex: 1;
+  }
+
+  .search-input {
+    width: 100%;
+  }
+
+  .search-input:focus {
+    width: 100%;
   }
 
   .category-nav {
     order: 3;
     width: 100%;
-    padding-top: 4px;
+    padding: 3px;
+  }
+
+  .cat-tab {
+    padding: 5px 10px;
+    font-size: 0.8rem;
+  }
+
+  .subtype-bar {
+    padding: 6px 12px;
+    overflow-x: auto;
   }
 
   .workspace {
     grid-template-columns: 1fr;
-    grid-template-rows: 58vh auto;
+    grid-template-rows: 54vh auto;
   }
 
   .detail-panel {
@@ -1630,7 +1662,91 @@ body,
     overflow-y: visible;
   }
 
-  .search-input {
-    width: 130px;
+  .panel-content {
+    padding: 16px 14px 28px;
+  }
+}
+
+@media (max-width: 640px) {
+  .workspace {
+    grid-template-rows: 52vh auto;
+  }
+
+  .map-top-left-bar {
+    top: 10px;
+    left: 10px;
+    gap: 6px;
+  }
+
+  .map-back-btn {
+    padding: 5px 9px;
+    font-size: 0.76rem;
+  }
+
+  .map-breadcrumb {
+    padding: 4px 8px;
+  }
+
+  .crumb-btn {
+    font-size: 0.76rem;
+    padding: 2px 4px;
+  }
+
+  /* Stack quick-jumps cleanly ABOVE legend so they NEVER overlap on mobile */
+  .map-legend-card {
+    left: 10px;
+    right: 10px;
+    bottom: 10px;
+    max-width: none;
+    padding: 7px 11px;
+    gap: 6px;
+  }
+
+  .party-legend {
+    gap: 4px 10px;
+    font-size: 0.72rem;
+    justify-content: center;
+  }
+
+  .ref-legend {
+    width: 100%;
+  }
+
+  .map-quick-jumps {
+    left: 10px;
+    right: 10px;
+    bottom: 52px;
+    overflow-x: auto;
+    scrollbar-width: none;
+    padding: 4px 6px;
+    justify-content: space-between;
+  }
+
+  .map-quick-jumps::-webkit-scrollbar {
+    display: none;
+  }
+
+  .quick-jump-btn {
+    font-size: 0.72rem;
+    padding: 3px 6px;
+    white-space: nowrap;
+  }
+
+  .disclaimer-popover {
+    width: calc(100vw - 24px);
+    max-width: 340px;
+  }
+
+  .site-footer {
+    padding: 10px 14px;
+    font-size: 0.68rem;
+    line-height: 1.5;
+  }
+}
+
+/* Hide hover cursor tooltip on touch devices */
+@media (hover: none) {
+  .map-tooltip {
+    display: none;
   }
 }

@@ -64,7 +64,7 @@ interface TooltipData {
 }
 
 const TAIWAN_CENTER: [number, number] = [120.95, 23.65];
-const TAIWAN_ZOOM = 6.7;
+const getNationalZoom = () => (typeof window !== 'undefined' && window.innerWidth < 640 ? 6.0 : 6.7);
 
 export function ElectionMap({
   level,
@@ -190,8 +190,8 @@ export function ElectionMap({
       },
       localIdeographFontFamily: "'Noto Sans TC', 'PingFang TC', 'Microsoft JhengHei', sans-serif",
       center: TAIWAN_CENTER,
-      zoom: TAIWAN_ZOOM,
-      minZoom: 5.5,
+      zoom: getNationalZoom(),
+      minZoom: 5.2,
       maxZoom: 15.5,
       pitch: 0,
       bearing: 0,
@@ -607,7 +607,7 @@ export function ElectionMap({
     if (level === 'national') {
       map.easeTo({
         center: TAIWAN_CENTER,
-        zoom: TAIWAN_ZOOM,
+        zoom: getNationalZoom(),
         pitch: is3D ? 46 : 0,
         bearing: is3D ? -14 : 0,
         duration: 480,
