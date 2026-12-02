@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Award,
@@ -107,6 +107,12 @@ export function DetailPanel({
   }
 
   const panelKey = `${viewKey}-${level}-${selectedCounty?.id ?? ''}-${selectedTown?.id ?? ''}-${selectedVillageId ?? ''}-${activeDistrictId ?? ''}`;
+  const asideRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    setSubFilter('');
+    if (asideRef.current) asideRef.current.scrollTop = 0;
+  }, [panelKey]);
 
   // Extract KPIs
   const electors =
@@ -202,7 +208,7 @@ export function DetailPanel({
     : getPartyColor(topCandidate?.party ?? currentUnit?.leadingParty);
 
   return (
-    <aside className="detail-panel" aria-label="選舉資料明細面板">
+    <aside ref={asideRef} className="detail-panel" aria-label="選舉資料明細面板">
       <div key={panelKey} className="panel-content panel-enter">
         {/* Editorial Header */}
         <header className="panel-header">

@@ -13,6 +13,7 @@ data/source/geo/town/
 data/source/geo/village/
 data/source/geo/village_latest/
 data/source/geo/villages_1151126/
+data/source/geo/dissolved_1151126/
 
 # OS / Editor
 .DS_Store
