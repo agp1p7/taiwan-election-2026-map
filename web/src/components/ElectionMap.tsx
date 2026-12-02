@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import * as maplibregl from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import type { FeatureCollection } from 'geojson';
-import { ArrowLeft, ChevronRight, Compass, Layers, RotateCcw } from 'lucide-react';
+import { ArrowLeft, ChevronRight, Compass, Layers, RotateCcw, Tag } from 'lucide-react';
 import type {
   DrillLevel,
   ElectionUnitSummary,
@@ -94,14 +94,10 @@ export function ElectionMap({
   const hoveredIdRef = useRef<string | number | null>(null);
   const hoveredFidRef = useRef<string | null>(null);
   const prefetchTimerRef = useRef<number | null>(null);
-  const baseZoomRef = useRef<number>(TAIWAN_ZOOM);
-  const animatingUntilRef = useRef<number>(0);
-  const lastMousePointRef = useRef<maplibregl.Point | null>(null);
-  const lastTransitionByWheelRef = useRef<boolean>(false);
   const [tooltipData, setTooltipData] = useState<TooltipData | null>(null);
+  const [showLabels, setShowLabels] = useState(true);
   const [mapReady, setMapReady] = useState(false);
 
-  // Keep latest callbacks/props in refs for MapLibre event listeners
   const propsRef = useRef({
     level,
     viewKey,
@@ -127,7 +123,6 @@ export function ElectionMap({
 
   const isReferendum = viewKey === 'referendum';
 
-  // GeoJSON enrichment: NEVER depends on is3D, selectedVillage, or highlightedMemberIds!
   const enrichedActiveGeo = useMemo<FeatureCollection>(() => {
     if (!activeGeo) return { type: 'FeatureCollection', features: [] };
 
@@ -161,11 +156,11 @@ export function ElectionMap({
     };
   }, [activeGeo, unitMap, isReferendum, darkMode, extrusionMetric, level]);
 
-  // Precompute clean single-point label positions for active regions
+  // Tuned 22-county anchors at national view; area-sorted centroids at town/village view
   const labelPointsGeo = useMemo<FeatureCollection>(() => {
     if (!activeGeo) return { type: 'FeatureCollection', features: [] };
-    return buildLabelPoints(activeGeo);
-  }, [activeGeo]);
+    return buildLabelPoints(activeGeo, level === 'national');
+  }, [activeGeo, level]);
 
   // Initialize MapLibre once
   useEffect(() => {
@@ -219,7 +214,6 @@ export function ElectionMap({
         data: { type: 'FeatureCollection', features: [] },
       });
 
-      // Muted background Taiwan landmass context when drilled down (clickable to jump to neighbor county!)
       map.addLayer({
         id: 'context-fill',
         type: 'fill',
@@ -240,7 +234,6 @@ export function ElectionMap({
         },
       });
 
-      // 2D choropleth fill layer
       map.addLayer({
         id: 'active-fill',
         type: 'fill',
@@ -257,7 +250,6 @@ export function ElectionMap({
         },
       });
 
-      // 2.5D/3D extrusion layer
       map.addLayer({
         id: 'active-extrusion',
         type: 'fill-extrusion',
@@ -275,7 +267,6 @@ export function ElectionMap({
         },
       });
 
-      // Base border lines
       map.addLayer({
         id: 'active-line',
         type: 'line',
@@ -292,7 +283,6 @@ export function ElectionMap({
         },
       });
 
-      // Dynamic filter-based highlight layer (0ms, no setData!)
       map.addLayer({
         id: 'active-highlight',
         type: 'line',
@@ -304,7 +294,6 @@ export function ElectionMap({
         },
       });
 
-      // On-map region name labels (native CJK canvas rendering + auto collision avoidance!)
       map.addLayer({
         id: 'active-labels',
         type: 'symbol',
@@ -312,14 +301,16 @@ export function ElectionMap({
         layout: {
           'text-field': ['get', 'name'],
           'text-font': ['Open Sans Regular'],
-          'text-size': 12,
+          'symbol-sort-key': ['get', 'sortKey'],
+          'text-size': ['interpolate', ['linear'], ['zoom'], 6, 10.5, 8.5, 13],
           'text-anchor': 'center',
-          'text-padding': 4,
-          'text-allow-overlap': false,
+          'text-padding': 0,
+          'text-allow-overlap': true,
+          'text-ignore-placement': true,
         },
         paint: {
           'text-color': darkMode ? '#F3F5F8' : '#1C1B19',
-          'text-halo-color': darkMode ? 'rgba(14, 20, 28, 0.88)' : 'rgba(255, 255, 255, 0.92)',
+          'text-halo-color': darkMode ? 'rgba(14, 20, 28, 0.9)' : 'rgba(255, 255, 255, 0.94)',
           'text-halo-width': 1.8,
         },
       });
@@ -396,9 +387,7 @@ export function ElectionMap({
         map.getCanvas().style.cursor = propsRef.current.level !== 'national' ? 'zoom-out' : '';
       };
 
-      // Hover over muted neighbor county -> show quick jump tooltip + prefetch it!
       const handleContextMove = (e: maplibregl.MapLayerMouseEvent) => {
-        // Ignore if cursor is actually on top of an active polygon
         const activeHits = map.queryRenderedFeatures(e.point, {
           layers: interactiveLayers.filter((id) => map.getLayoutProperty(id, 'visibility') !== 'none'),
         });
@@ -416,7 +405,6 @@ export function ElectionMap({
         if (hoveredFidRef.current !== key) {
           hoveredFidRef.current = key;
           setTooltipData({ id: cid, name: cname, isContextCounty: true });
-          // Prefetch neighbor county on hover too!
           void loadTownsGeo(cid).catch(() => {});
           void loadCounty(propsRef.current.viewKey, cid).catch(() => {});
           requestAnimationFrame(() => positionTooltip(e.point.x, e.point.y));
@@ -431,10 +419,7 @@ export function ElectionMap({
         }
       };
 
-      // Unified click handler:
-      // 1) Active polygon -> drill down (or toggle selected village)
-      // 2) Neighbor muted county -> jump directly to that county!
-      // 3) Ocean / empty background -> step back one level!
+      // Option 1A: Scroll wheel is pure free zoom. Clicks & right-click control levels cleanly.
       map.on('click', (e) => {
         const visibleActive = interactiveLayers.filter(
           (id) => map.getLayoutProperty(id, 'visibility') !== 'none'
@@ -478,98 +463,14 @@ export function ElectionMap({
               return;
             }
           }
-          // Clicked ocean / empty space -> step back up one level
           stepBack();
         }
       });
 
-      // Quick right-click (without drag) steps back one level
       map.on('contextmenu', (e) => {
         if (propsRef.current.level !== 'national') {
           e.preventDefault();
           propsRef.current.onStepBack();
-        }
-      });
-
-      // Track cursor position for accurate zoom-in target detection
-      map.on('mousemove', (e) => {
-        lastMousePointRef.current = e.point;
-      });
-
-      // Bidirectional Semantic Zoom:
-      // - Zoom IN past threshold -> automatically drill into the county/town under cursor (or center)
-      // - Zoom OUT past threshold -> automatically step back up one level
-      map.on('zoomend', (e) => {
-        if (!e.originalEvent) return; // Ignore programmatic flyTo/fitBounds!
-        if (Date.now() < animatingUntilRef.current) return;
-
-        const {
-          level: curLevel,
-          onSelectCounty: selC,
-          onSelectTown: selT,
-          onStepBack: stepBack,
-        } = propsRef.current;
-        const z = map.getZoom();
-
-        const pickTargetFeature = () => {
-          const visibleActive = interactiveLayers.filter(
-            (id) => map.getLayoutProperty(id, 'visibility') !== 'none'
-          );
-          if (lastMousePointRef.current) {
-            const atCursor = map.queryRenderedFeatures(lastMousePointRef.current, {
-              layers: visibleActive,
-            });
-            if (atCursor.length > 0) return atCursor[0];
-          }
-          const canvas = map.getCanvas();
-          const centerPt = new maplibregl.Point(canvas.clientWidth / 2, canvas.clientHeight / 2);
-          const atCenter = map.queryRenderedFeatures(centerPt, { layers: visibleActive });
-          return atCenter.length > 0 ? atCenter[0] : null;
-        };
-
-        // 1. Zoom IN -> drill down (in-place, no camera snap!)
-        if (curLevel === 'national' && z >= Math.max(8.2, baseZoomRef.current + 1.2)) {
-          const target = pickTargetFeature();
-          if (target) {
-            const fid = String(target.properties?.id ?? '');
-            const fname = String(target.properties?.name ?? '');
-            if (fid) {
-              lastTransitionByWheelRef.current = true;
-              animatingUntilRef.current = Date.now() + 450;
-              selC(fid, fname);
-              return;
-            }
-          }
-        } else if (
-          curLevel === 'county' &&
-          z >= Math.min(11.8, baseZoomRef.current + 1.35) &&
-          z > baseZoomRef.current + 0.8
-        ) {
-          const target = pickTargetFeature();
-          if (target) {
-            const fid = String(target.properties?.id ?? '');
-            const fname = String(target.properties?.name ?? '');
-            if (fid) {
-              lastTransitionByWheelRef.current = true;
-              animatingUntilRef.current = Date.now() + 450;
-              selT(fid, fname);
-              return;
-            }
-          }
-        }
-
-        // 2. Zoom OUT -> step back (in-place, no camera snap!)
-        if (
-          (curLevel === 'town' || curLevel === 'village') &&
-          z < Math.max(8.8, baseZoomRef.current - 1.35)
-        ) {
-          lastTransitionByWheelRef.current = true;
-          animatingUntilRef.current = Date.now() + 450;
-          stepBack();
-        } else if (curLevel === 'county' && z < Math.min(7.4, baseZoomRef.current - 1.15)) {
-          lastTransitionByWheelRef.current = true;
-          animatingUntilRef.current = Date.now() + 450;
-          stepBack();
         }
       });
 
@@ -602,7 +503,7 @@ export function ElectionMap({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [level, onStepBack]);
 
-  // Update dark/light theme paint properties (including labels!)
+  // Update dark/light theme paint properties
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !mapReady) return;
@@ -615,11 +516,11 @@ export function ElectionMap({
     map.setPaintProperty(
       'active-labels',
       'text-halo-color',
-      darkMode ? 'rgba(14, 20, 28, 0.88)' : 'rgba(255, 255, 255, 0.92)'
+      darkMode ? 'rgba(14, 20, 28, 0.9)' : 'rgba(255, 255, 255, 0.94)'
     );
   }, [darkMode, mapReady]);
 
-  // Update context geo source (Taiwan counties underneath)
+  // Update context geo source
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !mapReady || !contextGeo) return;
@@ -629,7 +530,7 @@ export function ElectionMap({
     }
   }, [contextGeo, level, mapReady]);
 
-  // Update active geo & label sources
+  // Update active geo source
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !mapReady) return;
@@ -642,21 +543,29 @@ export function ElectionMap({
     }
   }, [enrichedActiveGeo, mapReady]);
 
+  // Update labels source & level-specific collision/size rules
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !mapReady) return;
     const lblSrc = map.getSource('active-labels-src') as maplibregl.GeoJSONSource | undefined;
     if (lblSrc) {
       lblSrc.setData(labelPointsGeo);
+      const isNat = level === 'national';
+      map.setLayoutProperty('active-labels', 'visibility', showLabels ? 'visible' : 'none');
+      map.setLayoutProperty('active-labels', 'text-allow-overlap', isNat);
+      map.setLayoutProperty('active-labels', 'text-ignore-placement', isNat);
+      map.setLayoutProperty('active-labels', 'text-padding', isNat ? 0 : 2);
       map.setLayoutProperty(
         'active-labels',
         'text-size',
-        level === 'national' ? 12 : level === 'county' ? 12 : 11
+        isNat
+          ? ['interpolate', ['linear'], ['zoom'], 6, 10.5, 8.5, 13]
+          : ['interpolate', ['linear'], ['zoom'], 8.5, 10.5, 12, 12.5, 14.5, 13.5]
       );
     }
-  }, [labelPointsGeo, level, mapReady]);
+  }, [labelPointsGeo, level, showLabels, mapReady]);
 
-  // Instant filter update for selected village / highlighted district (0ms, no setData!)
+  // Instant filter update for selected village / highlighted district
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !mapReady) return;
@@ -665,7 +574,7 @@ export function ElectionMap({
     map.setFilter('active-highlight', ['in', ['get', 'id'], ['literal', [...ids]]]);
   }, [highlightedMemberIds, selectedVillage, mapReady]);
 
-  // Toggle 2D vs 2.5D/3D mode smoothly (zero setData!)
+  // Toggle 2D vs 2.5D/3D mode smoothly
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !mapReady) return;
@@ -680,7 +589,7 @@ export function ElectionMap({
     }
   }, [is3D, mapReady]);
 
-  // Smooth linear camera glide on click transitions; stay seamlessly in-place on wheel semantic zoom!
+  // Smooth linear cubic-out camera glide whenever activeGeo changes
   const prevGeoRef = useRef<FeatureCollection | null>(null);
   useEffect(() => {
     const map = mapRef.current;
@@ -688,18 +597,9 @@ export function ElectionMap({
     if (prevGeoRef.current === activeGeo) return;
     prevGeoRef.current = activeGeo;
 
-    // If triggered by mouse wheel semantic zoom, keep camera exactly where user scrolled (zero snap/jitter!)
-    if (lastTransitionByWheelRef.current) {
-      lastTransitionByWheelRef.current = false;
-      baseZoomRef.current = map.getZoom();
-      return;
-    }
-
-    animatingUntilRef.current = Date.now() + 680;
     const easeOutCubic = (t: number) => 1 - Math.pow(1 - t, 3);
 
     if (level === 'national') {
-      baseZoomRef.current = TAIWAN_ZOOM;
       map.easeTo({
         center: TAIWAN_CENTER,
         zoom: TAIWAN_ZOOM,
@@ -722,13 +622,9 @@ export function ElectionMap({
         pitch: is3D ? 46 : 0,
         bearing: is3D ? -14 : 0,
       });
-      map.once('moveend', () => {
-        baseZoomRef.current = map.getZoom();
-      });
     }
   }, [activeGeo, level, mapReady]);
 
-  // Legend parties present in current view
   const legendParties = useMemo(() => {
     if (isReferendum) return [];
     const counts = new Map<string, number>();
@@ -744,9 +640,7 @@ export function ElectionMap({
   const handleQuickJump = (center: [number, number], zoom: number) => {
     const map = mapRef.current;
     if (!map) return;
-    baseZoomRef.current = zoom;
-    animatingUntilRef.current = Date.now() + 850;
-    map.flyTo({ center, zoom, duration: 620, essential: true });
+    map.easeTo({ center, zoom, duration: 500 });
   };
 
   return (
@@ -761,7 +655,7 @@ export function ElectionMap({
             type="button"
             className="map-back-btn"
             onClick={onStepBack}
-            title="返回上一層（也可點海洋空白處、右鍵、滾輪縮小或按 Esc）"
+            title="返回上一層（也可點海洋空白處、右鍵或按 Esc）"
           >
             <ArrowLeft size={14} />
             <span>返回上一層</span>
@@ -809,7 +703,7 @@ export function ElectionMap({
         </nav>
       </div>
 
-      {/* Bottom-Left Quick Jump Bar */}
+      {/* Bottom-Left Quick Jump Bar + Label Toggle */}
       <div className="map-quick-jumps">
         <span className="quick-jump-icon" title="快速定位">
           <Compass size={14} />
@@ -824,6 +718,15 @@ export function ElectionMap({
             {q.label}
           </button>
         ))}
+        <button
+          type="button"
+          className={`quick-jump-btn is-reset ${showLabels ? '' : 'is-muted'}`}
+          onClick={() => setShowLabels((v) => !v)}
+          title={showLabels ? '隱藏地圖地名標籤' : '顯示地圖地名標籤'}
+        >
+          <Tag size={12} />
+          {showLabels ? '地名：開' : '地名：關'}
+        </button>
         {level !== 'national' && (
           <button
             type="button"
@@ -954,10 +857,10 @@ export function ElectionMap({
               )}
               <div className="tooltip-hint">
                 {level === 'national'
-                  ? '點擊進入縣市鄉鎮地圖'
+                  ? '點擊進入縣市鄉鎮地圖・滾輪可自由縮放'
                   : level === 'county'
-                  ? '點擊進村里・右鍵／滾輪縮小回全臺'
-                  : '點擊看投開票所・右鍵／滾輪縮小回上層'}
+                  ? '點擊進村里・右鍵／點空白處回全臺'
+                  : '點擊看投開票所・右鍵／點空白處回上層'}
               </div>
             </>
           )}

@@ -123,11 +123,40 @@ export function computeSmartBbox(
   ];
 }
 
+// Hand-tuned non-overlapping label anchors for all 22 counties at national view
+const NATIONAL_LABEL_ANCHORS: Record<string, [number, number]> = {
+  '10017': [121.84, 25.19], // 基隆市
+  '63000': [121.56, 25.09], // 臺北市
+  '65000': [121.67, 24.91], // 新北市
+  '68000': [121.24, 24.95], // 桃園市
+  '10018': [120.76, 24.81], // 新竹市
+  '10004': [121.19, 24.67], // 新竹縣
+  '10005': [120.91, 24.48], // 苗栗縣
+  '66000': [120.86, 24.22], // 臺中市
+  '10007': [120.46, 23.97], // 彰化縣
+  '10008': [120.98, 23.85], // 南投縣
+  '10009': [120.42, 23.70], // 雲林縣
+  '10020': [120.27, 23.49], // 嘉義市
+  '10010': [120.66, 23.45], // 嘉義縣
+  '67000': [120.36, 23.14], // 臺南市
+  '64000': [120.60, 22.88], // 高雄市
+  '10013': [120.62, 22.48], // 屏東縣
+  '10002': [121.66, 24.62], // 宜蘭縣
+  '10015': [121.42, 23.78], // 花蓮縣
+  '10014': [121.08, 22.92], // 臺東縣
+  '10016': [119.58, 23.58], // 澎湖縣
+  '09020': [118.37, 24.44], // 金門縣
+  '09007': [119.95, 26.18], // 連江縣
+};
+
 /**
- * Compute one clean label point per feature using the largest polygon ring's
- * centroid (avoids duplicate labels on MultiPolygon islands).
+ * Compute one clean label point per feature using tuned anchors for national view
+ * and largest polygon ring centroid + area-based sortKey for town/village views.
  */
-export function buildLabelPoints(fc: FeatureCollection): FeatureCollection {
+export function buildLabelPoints(
+  fc: FeatureCollection,
+  isNational = false
+): FeatureCollection {
   const ringArea = (ring: Position[]): number => {
     let area = 0;
     for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
@@ -153,16 +182,29 @@ export function buildLabelPoints(fc: FeatureCollection): FeatureCollection {
   const features: FeatureCollection['features'] = [];
   for (const f of fc.features) {
     if (!f.geometry) continue;
+    const fid = String(f.properties?.id ?? '');
+    const fname = String(f.properties?.name ?? '');
+    if (!fname) continue;
+
+    if (isNational && NATIONAL_LABEL_ANCHORS[fid]) {
+      features.push({
+        type: 'Feature',
+        properties: { id: fid, name: fname, sortKey: 0 },
+        geometry: { type: 'Point', coordinates: NATIONAL_LABEL_ANCHORS[fid] },
+      });
+      continue;
+    }
+
     let bestRing: Position[] | null = null;
     let bestArea = -1;
 
     if (f.geometry.type === 'Polygon') {
       bestRing = f.geometry.coordinates[0] || null;
+      bestArea = bestRing ? ringArea(bestRing) : 0;
     } else if (f.geometry.type === 'MultiPolygon') {
       for (const poly of f.geometry.coordinates) {
         const outer = poly[0];
         if (!outer) continue;
-        // Skip extreme far-south islands like Taiping/Dongsha
         if (outer[0] && outer[0][1] < 21.5) continue;
         const a = ringArea(outer);
         if (a > bestArea) {
@@ -177,8 +219,10 @@ export function buildLabelPoints(fc: FeatureCollection): FeatureCollection {
       features.push({
         type: 'Feature',
         properties: {
-          id: String(f.properties?.id ?? ''),
-          name: String(f.properties?.name ?? ''),
+          id: fid,
+          name: fname,
+          // Smaller sortKey = higher priority in MapLibre symbol collision
+          sortKey: -Math.round(bestArea * 1e7),
         },
         geometry: {
           type: 'Point',
