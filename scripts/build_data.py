@@ -464,7 +464,7 @@ def build_all() -> None:
                 "invalid": v_invalid,
                 "turnout": round((v_ballots / v_electors) * 100, 2) if (v_ballots and v_electors) else None,
                 "provenance": vu["provenance"],
-                "sharedStation": db_vid in shared_villages,
+                "sharedStation": (db_vid in shared_villages) if vkey != "village_chief" else False,
                 "candidates": cands,
                 "stations": sts,
                 **summ,
@@ -488,28 +488,45 @@ def build_all() -> None:
                         rollup_town_seats[tid][c["party"]] += 1
                         rt["elected"] += 1
 
-        # If view had no township units (village_chief, rep_*), synthesize township summaries from rollups/districts
+        # If view had no township units (village_chief, rep_*), synthesize township summaries from districts (rep_*) or village rollups (village_chief)
         if not units_by_level["township"]:
             all_tids = set(rollup_town_totals.keys()) | set(districts_by_town.keys())
             for tid in all_tids:
                 cid = tid[:5]
                 rt = rollup_town_totals[tid]
-                p_votes = dict(sorted(rollup_town_votes[tid].items(), key=lambda kv: -kv[1]))
-                p_seats = dict(sorted(rollup_town_seats[tid].items(), key=lambda kv: -kv[1]))
-                # For rep_*, count seats from districts (so we don't double count multi-village districts!)
                 if districts_by_town.get(tid):
-                    p_seats = defaultdict(int)
-                    total_elected = 0
-                    for d in districts_by_town[tid]:
+                    # Use official district totals for rep_general / rep_plain (avoids shared-station double-counting and preserves official electors/ballots/turnout!)
+                    d_list = districts_by_town[tid]
+                    p_seats_map: dict[str, int] = defaultdict(int)
+                    p_votes_map: dict[str, int] = defaultdict(int)
+                    d_valid = 0
+                    d_ballots = 0
+                    d_electors = 0
+                    d_elected = 0
+                    for d in d_list:
+                        d_valid += d["valid"] or 0
+                        d_ballots += d["ballots"] or 0
+                        d_electors += d["electors"] or 0
                         for c in d["candidates"]:
+                            p_votes_map[c["party"]] += c["votes"]
                             if c["elected"]:
-                                p_seats[c["party"]] += 1
-                                total_elected += 1
-                    p_seats = dict(sorted(p_seats.items(), key=lambda kv: -kv[1]))
-                    rt["elected"] = total_elected
-                # Leading party by seats (or votes)
+                                p_seats_map[c["party"]] += 1
+                                d_elected += 1
+                    p_votes = dict(sorted(p_votes_map.items(), key=lambda kv: -kv[1]))
+                    p_seats = dict(sorted(p_seats_map.items(), key=lambda kv: -kv[1]))
+                    total_v = d_valid
+                    t_ballots = d_ballots or None
+                    t_electors = d_electors or None
+                    t_elected = d_elected
+                else:
+                    p_votes = dict(sorted(rollup_town_votes[tid].items(), key=lambda kv: -kv[1]))
+                    p_seats = dict(sorted(rollup_town_seats[tid].items(), key=lambda kv: -kv[1]))
+                    total_v = rt["valid"]
+                    t_ballots = rt["ballots"] or None
+                    t_electors = rt["electors"] or None
+                    t_elected = rt["elected"]
+
                 top_party = next(iter(p_seats.keys()), None) or next(iter(p_votes.keys()), None)
-                total_v = rt["valid"]
                 top_v = p_votes.get(top_party, 0) if top_party else 0
                 second_v = sorted(p_votes.values(), reverse=True)[1] if len(p_votes) > 1 else 0
                 towns_by_county_map[cid][tid] = {
@@ -518,11 +535,11 @@ def build_all() -> None:
                     "countyId": cid,
                     "districtIds": [d["unitId"] for d in districts_by_town.get(tid, [])],
                     "districtNames": [d["name"] for d in districts_by_town.get(tid, [])],
-                    "electors": rt["electors"] or None,
-                    "ballots": rt["ballots"] or None,
+                    "electors": t_electors,
+                    "ballots": t_ballots,
                     "valid": total_v,
                     "invalid": None,
-                    "turnout": round((rt["ballots"] / rt["electors"]) * 100, 2) if (rt["ballots"] and rt["electors"]) else None,
+                    "turnout": round((t_ballots / t_electors) * 100, 2) if (t_ballots and t_electors) else None,
                     "provenance": "derived",
                     "leadingParty": top_party,
                     "leadingName": f"{top_party}（{p_seats.get(top_party, 0)} 席）" if top_party else None,
@@ -532,7 +549,7 @@ def build_all() -> None:
                     "marginPct": round((max(0, top_v - second_v) / total_v) * 100, 2) if total_v > 0 else 0.0,
                     "partyVotes": p_votes,
                     "partySeats": p_seats,
-                    "electedTotal": rt["elected"],
+                    "electedTotal": t_elected,
                     "villageCount": rt["villages"],
                     "candidates": [],
                 }
@@ -708,6 +725,7 @@ def build_all() -> None:
         margin = abs(agree - disagree)
         return {
             "id": uid_str,
+            "code": uid_str,
             "name": name,
             "electors": u["electors"],
             "ballots": u["ballots"],
@@ -821,7 +839,13 @@ def build_all() -> None:
                     "town": "https://data.gov.tw/dataset/7441",
                     "village": "https://data.gov.tw/dataset/7438",
                 },
-                "topojson_mirror": "https://github.com/jason2506/Taiwan.TopoJSON",
+                "village_latest": {
+                    "filename": "村里界_TWD97經緯度.zip",
+                    "shapefile": "VILLAGE_NLSC_1151126.shp + Village_Sanhe.shp",
+                    "release_date": "2026-11-26",
+                    "sha256": "7bc55401f57c4e942639b97bfcae4dbfa356de43437c71b30454f773d4ae98cb",
+                    "simplification": "mapshaper -filter non-empty VILLNAME -simplify 12% keep-shapes quantization=1e5",
+                },
                 "license": "政府資料開放授權條款－第1版 (data.gov.tw license: 1)",
                 "license_url": "https://data.gov.tw/license",
                 "attribution": "行政區界線圖資來源：內政部國土測繪中心（政府資料開放平臺），依政府資料開放授權條款－第1版釋出；經簡化處理。",

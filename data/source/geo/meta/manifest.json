@@ -5,7 +5,13 @@
     "town": "https://data.gov.tw/dataset/7441",
     "village": "https://data.gov.tw/dataset/7438"
   },
-  "topojson_mirror": "https://github.com/jason2506/Taiwan.TopoJSON",
+  "village_latest": {
+    "filename": "村里界_TWD97經緯度.zip",
+    "shapefile": "VILLAGE_NLSC_1151126.shp + Village_Sanhe.shp",
+    "release_date": "2026-11-26",
+    "sha256": "7bc55401f57c4e942639b97bfcae4dbfa356de43437c71b30454f773d4ae98cb",
+    "simplification": "mapshaper -filter non-empty VILLNAME -simplify 12% keep-shapes quantization=1e5"
+  },
   "license": "政府資料開放授權條款－第1版 (data.gov.tw license: 1)",
   "license_url": "https://data.gov.tw/license",
   "attribution": "行政區界線圖資來源：內政部國土測繪中心（政府資料開放平臺），依政府資料開放授權條款－第1版釋出；經簡化處理。"

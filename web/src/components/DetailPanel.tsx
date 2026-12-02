@@ -111,6 +111,7 @@ export function DetailPanel({
 
   useEffect(() => {
     setSubFilter('');
+    setExpandedStation(null);
     if (asideRef.current) asideRef.current.scrollTop = 0;
   }, [panelKey]);
 
