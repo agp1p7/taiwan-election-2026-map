@@ -132,9 +132,14 @@ export function ElectionMap({
     const maxVal = Math.max(1, ...vals);
     const maxHeight = level === 'national' ? 52000 : level === 'county' ? 9500 : 1800;
 
+    const isVillageView = level === 'town' || level === 'village';
+    const visibleFeatures = isVillageView
+      ? activeGeo.features.filter((f) => String(f.properties?.name ?? '').trim().length > 0)
+      : activeGeo.features;
+
     return {
       type: 'FeatureCollection',
-      features: activeGeo.features.map((f, idx) => {
+      features: visibleFeatures.map((f, idx) => {
         const fid = String(f.properties?.id ?? '');
         const fname = String(f.properties?.name ?? '');
         const u = unitMap[fid];
