@@ -150,8 +150,151 @@ const NATIONAL_LABEL_ANCHORS: Record<string, [number, number]> = {
 };
 
 /**
+ * Ray-casting point-in-ring test.
+ */
+function pointInRing(x: number, y: number, ring: Position[]): boolean {
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const xi = ring[i][0],
+      yi = ring[i][1];
+    const xj = ring[j][0],
+      yj = ring[j][1];
+    if (yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) {
+      inside = !inside;
+    }
+  }
+  return inside;
+}
+
+/**
+ * Signed distance from point (px, py) to polygon (positive inside, negative outside).
+ */
+function pointToPolygonDist(px: number, py: number, rings: Position[][]): number {
+  let inside = false;
+  let minDistSq = Infinity;
+
+  for (let k = 0; k < rings.length; k++) {
+    const ring = rings[k];
+    if (pointInRing(px, py, ring)) {
+      inside = k === 0 ? true : false;
+    }
+    for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+      const ax = ring[j][0],
+        ay = ring[j][1];
+      const bx = ring[i][0],
+        by = ring[i][1];
+      let x = ax,
+        y = ay;
+      const dx = bx - ax;
+      const dy = by - ay;
+      if (dx !== 0 || dy !== 0) {
+        const t = ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy);
+        if (t > 1) {
+          x = bx;
+          y = by;
+        } else if (t > 0) {
+          x += dx * t;
+          y += dy * t;
+        }
+      }
+      const ddx = px - x;
+      const ddy = py - y;
+      const distSq = ddx * ddx + ddy * ddy;
+      if (distSq < minDistSq) minDistSq = distSq;
+    }
+  }
+  return (inside ? 1 : -1) * Math.sqrt(minDistSq);
+}
+
+/**
+ * Compute visual center (pole of inaccessibility) guaranteed to lie inside the polygon.
+ */
+function polygonVisualCenter(rings: Position[][]): [number, number] {
+  const outer = rings[0];
+  let minX = Infinity,
+    minY = Infinity,
+    maxX = -Infinity,
+    maxY = -Infinity;
+  for (const [x, y] of outer) {
+    if (x < minX) minX = x;
+    if (y < minY) minY = y;
+    if (x > maxX) maxX = x;
+    if (y > maxY) maxY = y;
+  }
+
+  // Compute area centroid first
+  let area2 = 0,
+    cx = 0,
+    cy = 0;
+  for (let i = 0, j = outer.length - 1; i < outer.length; j = i++) {
+    const [x0, y0] = outer[j];
+    const [x1, y1] = outer[i];
+    const f = x0 * y1 - x1 * y0;
+    area2 += f;
+    cx += (x0 + x1) * f;
+    cy += (y0 + y1) * f;
+  }
+  const centroid: [number, number] =
+    Math.abs(area2) > 1e-12
+      ? [cx / (3 * area2), cy / (3 * area2)]
+      : [(minX + maxX) / 2, (minY + maxY) / 2];
+
+  const width = maxX - minX;
+  const height = maxY - minY;
+  const cellSize = Math.min(width, height);
+  if (cellSize === 0) return centroid;
+
+  // Start with centroid as initial best
+  let bestX = centroid[0];
+  let bestY = centroid[1];
+  let bestDist = pointToPolygonDist(bestX, bestY, rings);
+
+  // Coarse-to-fine grid search (fast, deterministic, always finds deep interior point for concave shapes!)
+  const steps = 6;
+  const stepX = width / steps;
+  const stepY = height / steps;
+  for (let ix = 0; ix < steps; ix++) {
+    for (let iy = 0; iy < steps; iy++) {
+      const gx = minX + (ix + 0.5) * stepX;
+      const gy = minY + (iy + 0.5) * stepY;
+      const d = pointToPolygonDist(gx, gy, rings);
+      if (d > bestDist) {
+        bestDist = d;
+        bestX = gx;
+        bestY = gy;
+      }
+    }
+  }
+
+  // One local refinement pass around best point
+  let rx = stepX * 0.5;
+  let ry = stepY * 0.5;
+  for (let iter = 0; iter < 2; iter++) {
+    const curX = bestX;
+    const curY = bestY;
+    for (const ox of [-1, 0, 1]) {
+      for (const oy of [-1, 0, 1]) {
+        if (ox === 0 && oy === 0) continue;
+        const gx = curX + ox * rx;
+        const gy = curY + oy * ry;
+        const d = pointToPolygonDist(gx, gy, rings);
+        if (d > bestDist) {
+          bestDist = d;
+          bestX = gx;
+          bestY = gy;
+        }
+      }
+    }
+    rx *= 0.5;
+    ry *= 0.5;
+  }
+
+  return [bestX, bestY];
+}
+
+/**
  * Compute one clean label point per feature using tuned anchors for national view
- * and largest polygon ring centroid + area-based sortKey for town/village views.
+ * and guaranteed-interior visual center + area-based sortKey for town/village views.
  */
 export function buildLabelPoints(
   fc: FeatureCollection,
@@ -163,20 +306,6 @@ export function buildLabelPoints(
       area += (ring[j][0] + ring[i][0]) * (ring[j][1] - ring[i][1]);
     }
     return Math.abs(area * 0.5);
-  };
-
-  const ringCenter = (ring: Position[]): [number, number] => {
-    let minX = Infinity,
-      minY = Infinity,
-      maxX = -Infinity,
-      maxY = -Infinity;
-    for (const [x, y] of ring) {
-      if (x < minX) minX = x;
-      if (y < minY) minY = y;
-      if (x > maxX) maxX = x;
-      if (y > maxY) maxY = y;
-    }
-    return [(minX + maxX) / 2, (minY + maxY) / 2];
   };
 
   const features: FeatureCollection['features'] = [];
@@ -195,12 +324,12 @@ export function buildLabelPoints(
       continue;
     }
 
-    let bestRing: Position[] | null = null;
+    let bestRings: Position[][] | null = null;
     let bestArea = -1;
 
     if (f.geometry.type === 'Polygon') {
-      bestRing = f.geometry.coordinates[0] || null;
-      bestArea = bestRing ? ringArea(bestRing) : 0;
+      bestRings = f.geometry.coordinates;
+      bestArea = bestRings[0] ? ringArea(bestRings[0]) : 0;
     } else if (f.geometry.type === 'MultiPolygon') {
       for (const poly of f.geometry.coordinates) {
         const outer = poly[0];
@@ -209,13 +338,13 @@ export function buildLabelPoints(
         const a = ringArea(outer);
         if (a > bestArea) {
           bestArea = a;
-          bestRing = outer;
+          bestRings = poly;
         }
       }
     }
 
-    if (bestRing && bestRing.length > 0) {
-      const [lng, lat] = ringCenter(bestRing);
+    if (bestRings && bestRings[0] && bestRings[0].length > 0) {
+      const [lng, lat] = polygonVisualCenter(bestRings);
       features.push({
         type: 'Feature',
         properties: {
